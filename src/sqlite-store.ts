@@ -1,0 +1,254 @@
+import Database from "better-sqlite3";
+import { closeSync, existsSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
+import type { ListFilter, Store, TaskRecord, TaskStatus } from "./types.js";
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS tasks (
+  id TEXT PRIMARY KEY,
+  capability_id TEXT NOT NULL,
+  capability_version TEXT NOT NULL,
+  capability_snapshot TEXT NOT NULL,
+  status TEXT NOT NULL,
+  submitting INTEGER NOT NULL DEFAULT 0,
+  input TEXT,
+  client_request_id TEXT,
+  remote_id TEXT,
+  progress REAL,
+  result TEXT,
+  error TEXT,
+  remote_cancelled INTEGER,
+  debug TEXT,
+  submit_attempts INTEGER NOT NULL DEFAULT 0,
+  poll_count INTEGER NOT NULL DEFAULT 0,
+  poll_failures INTEGER NOT NULL DEFAULT 0,
+  next_poll_at INTEGER,
+  deadline_at INTEGER,
+  created_at INTEGER NOT NULL,
+  started_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  finished_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at DESC, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tasks_client_req
+  ON tasks(capability_id, client_request_id) WHERE client_request_id IS NOT NULL;
+`;
+
+type Kind = "text" | "json" | "bool" | "num";
+// [record 字段, 列名, 类型]
+const FIELDS: Array<[keyof TaskRecord, string, Kind]> = [
+  ["capabilityId", "capability_id", "text"],
+  ["capabilityVersion", "capability_version", "text"],
+  ["capabilitySnapshot", "capability_snapshot", "json"],
+  ["status", "status", "text"],
+  ["submitting", "submitting", "bool"],
+  ["input", "input", "json"],
+  ["clientRequestId", "client_request_id", "text"],
+  ["remoteId", "remote_id", "text"],
+  ["progress", "progress", "num"],
+  ["result", "result", "json"],
+  ["error", "error", "json"],
+  ["remoteCancelled", "remote_cancelled", "bool"],
+  ["debug", "debug", "json"],
+  ["submitAttempts", "submit_attempts", "num"],
+  ["pollCount", "poll_count", "num"],
+  ["pollFailures", "poll_failures", "num"],
+  ["nextPollAt", "next_poll_at", "num"],
+  ["deadlineAt", "deadline_at", "num"],
+  ["createdAt", "created_at", "num"],
+  ["startedAt", "started_at", "num"],
+  ["updatedAt", "updated_at", "num"],
+  ["finishedAt", "finished_at", "num"],
+];
+
+function enc(v: unknown, kind: Kind): unknown {
+  if (v === undefined || v === null) return null;
+  if (kind === "json") return JSON.stringify(v);
+  if (kind === "bool") return v ? 1 : 0;
+  return v;
+}
+
+function dec(v: unknown, kind: Kind): unknown {
+  if (v === null || v === undefined) return undefined;
+  if (kind === "json") return JSON.parse(v as string);
+  if (kind === "bool") return v === 1;
+  return v;
+}
+
+function fromRow(row: Record<string, unknown>): TaskRecord {
+  const rec: Record<string, unknown> = { id: row.id };
+  for (const [field, col, kind] of FIELDS) {
+    const v = dec(row[col], kind);
+    if (v !== undefined) rec[field as string] = v;
+  }
+  rec.submitting = row.submitting === 1;
+  return rec as unknown as TaskRecord;
+}
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+export interface SqliteStoreOptions {
+  /** 数据库文件路径；":memory:" 表示内存库（不加锁） */
+  path: string;
+}
+
+/**
+ * 默认存储。v1 仅支持单进程：对文件库使用 `<path>.lock` 防止两个 executor 同时操作同一个库。
+ */
+export class SqliteStore implements Store {
+  private db: Database.Database;
+  private lockPath?: string;
+
+  constructor(opts: SqliteStoreOptions | string) {
+    const path = typeof opts === "string" ? opts : opts.path;
+    if (path !== ":memory:") this.acquireLock(`${path}.lock`);
+    try {
+      this.db = new Database(path);
+      if (path !== ":memory:") this.db.pragma("journal_mode = WAL");
+      this.db.pragma("synchronous = NORMAL");
+      this.db.exec(SCHEMA);
+    } catch (e) {
+      this.releaseLock();
+      throw e;
+    }
+  }
+
+  private acquireLock(lockPath: string): void {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const fd = openSync(lockPath, "wx");
+        writeSync(fd, String(process.pid));
+        closeSync(fd);
+        this.lockPath = lockPath;
+        return;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+        let pid = NaN;
+        try {
+          pid = Number(readFileSync(lockPath, "utf8").trim());
+        } catch {
+          /* 锁文件刚被删 */
+        }
+        if (pid && pid !== process.pid && isProcessAlive(pid)) {
+          throw new Error(`Store is locked by another process (pid ${pid}): ${lockPath}`);
+        }
+        if (pid === process.pid) throw new Error(`Store is already open in this process: ${lockPath}`);
+        // 持有者已不存在 → 陈旧锁，清理后重试
+        try {
+          unlinkSync(lockPath);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    throw new Error(`Could not acquire store lock: ${lockPath}`);
+  }
+
+  private releaseLock(): void {
+    if (this.lockPath && existsSync(this.lockPath)) {
+      try {
+        unlinkSync(this.lockPath);
+      } catch {
+        /* ignore */
+      }
+    }
+    this.lockPath = undefined;
+  }
+
+  insert(rec: TaskRecord): void {
+    const cols = ["id", ...FIELDS.map((f) => f[1])];
+    const vals = [rec.id, ...FIELDS.map(([f, , k]) => enc((rec as unknown as Record<string, unknown>)[f as string], k))];
+    this.db.prepare(`INSERT INTO tasks (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`).run(...vals);
+  }
+
+  get(id: string): TaskRecord | undefined {
+    const row = this.db.prepare("SELECT * FROM tasks WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+    return row ? fromRow(row) : undefined;
+  }
+
+  update(id: string, patch: Partial<Omit<TaskRecord, "id">>, opts?: { onlyIfStatusIn?: TaskStatus[] }): TaskRecord | undefined {
+    const sets: string[] = [];
+    const vals: unknown[] = [];
+    for (const [field, col, kind] of FIELDS) {
+      if (field in patch) {
+        sets.push(`${col} = ?`);
+        vals.push(enc((patch as Record<string, unknown>)[field as string], kind));
+      }
+    }
+    if (!sets.length) return this.get(id);
+    let where = "id = ?";
+    vals.push(id);
+    const only = opts?.onlyIfStatusIn;
+    if (only?.length) {
+      where += ` AND status IN (${only.map(() => "?").join(",")})`;
+      vals.push(...only);
+    }
+    const info = this.db.prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE ${where}`).run(...vals);
+    return info.changes > 0 ? this.get(id) : undefined;
+  }
+
+  findByClientRequestId(capabilityId: string, key: string): TaskRecord | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM tasks WHERE capability_id = ? AND client_request_id = ?")
+      .get(capabilityId, key) as Record<string, unknown> | undefined;
+    return row ? fromRow(row) : undefined;
+  }
+
+  list(filter: ListFilter): { items: TaskRecord[]; nextCursor?: string } {
+    const where: string[] = [];
+    const vals: unknown[] = [];
+    if (filter.status) {
+      const ss = Array.isArray(filter.status) ? filter.status : [filter.status];
+      where.push(`status IN (${ss.map(() => "?").join(",")})`);
+      vals.push(...ss);
+    }
+    if (filter.capabilityId) {
+      where.push("capability_id = ?");
+      vals.push(filter.capabilityId);
+    }
+    if (filter.cursor) {
+      const i = filter.cursor.indexOf("|");
+      const ts = Number(filter.cursor.slice(0, i));
+      const id = filter.cursor.slice(i + 1);
+      if (i < 0 || !Number.isFinite(ts)) throw new Error("Invalid cursor");
+      where.push("(created_at < ? OR (created_at = ? AND id < ?))");
+      vals.push(ts, ts, id);
+    }
+    const limit = Math.min(Math.max(filter.limit ?? 50, 1), 500);
+    const rows = this.db
+      .prepare(`SELECT * FROM tasks ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC, id DESC LIMIT ?`)
+      .all(...vals, limit + 1) as Record<string, unknown>[];
+    const items = rows.slice(0, limit).map(fromRow);
+    const last = items[items.length - 1];
+    return { items, nextCursor: rows.length > limit && last ? `${last.createdAt}|${last.id}` : undefined };
+  }
+
+  listByStatuses(statuses: TaskStatus[]): TaskRecord[] {
+    if (!statuses.length) return [];
+    const rows = this.db
+      .prepare(`SELECT * FROM tasks WHERE status IN (${statuses.map(() => "?").join(",")}) ORDER BY created_at ASC, id ASC`)
+      .all(...statuses) as Record<string, unknown>[];
+    return rows.map(fromRow);
+  }
+
+  deleteFinishedBefore(ts: number): number {
+    return this.db
+      .prepare("DELETE FROM tasks WHERE finished_at IS NOT NULL AND finished_at < ?")
+      .run(ts).changes;
+  }
+
+  close(): void {
+    try {
+      this.db?.close();
+    } finally {
+      this.releaseLock();
+    }
+  }
+}
