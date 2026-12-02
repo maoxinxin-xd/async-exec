@@ -21,6 +21,7 @@ The SDK no longer ships domain content. Capability definitions, the Cindy host d
 - 给 driver 作者的公开 API：`renderTemplate(value, ctx.template)` 与类型 `TemplateContext`，渲染语义与内置 http 完全一致。第三方 driver 只依赖公开 API 就能做成独立的包。
 - 命令行 `--driver <包名或文件>`（可重复）：`validate` / `dry-run` / `describe` / `build` 加载第三方 driver（模块默认导出一个无参工厂）。能力用了没加载的 `x-` driver 时，报错会提示用 `--driver`。
 - `dry-run` 支持第三方 driver：不调用它的发送逻辑，显示渲染后的 `execution.submit`。
+- `validate --skip-evidence`：校验从 npm 安装来的定义时跳过证据路径检查（证据文件留在发布方的仓库里）。
 - 内置检查 `count`：统计数组字段里满足条件的元素个数（`where` / `min` / `max` / `label`），用于 “content 数组 + role” 形式的接口。
 - skill 新增非 AIGC 的示例 `report.example-poll`（异步导出报表，表格 / PDF 两个场景）。
 

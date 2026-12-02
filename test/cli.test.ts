@@ -111,6 +111,15 @@ describe("cli：new → validate → dry-run → build", () => {
     assert.match(nf.err, /找不到 driver 模块/);
     assert.equal((await cli(["validate", "test/fixtures/capabilities/text.echo", "--driver", "@no-such/driver-package"])).code, 2);
     const notDriver = await cli(["validate", "test/fixtures/capabilities/text.echo", "--driver", "test/helpers.ts"]);
+    // --skip-evidence：证据文件不在手边（如从 npm 安装来的定义）时只跳过证据检查，其他照常
+    const d = tmp();
+    await cli(["new", "demo.e"], d);
+    const file = join(d, "capabilities/demo.e/capability.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), verified: { date: "2026-12-02", evidence: ["test/elsewhere.test.ts"] } }));
+    assert.equal((await cli(["validate"], d)).code, 1);
+    const skipped = await cli(["validate", "--skip-evidence"], d);
+    assert.equal(skipped.code, 0, skipped.out);
+    assert.match(skipped.out, /跳过了证据路径检查/);
     assert.equal(notDriver.code, 2, notDriver.err);
     assert.match(notDriver.err, /不是 Driver/);
   });

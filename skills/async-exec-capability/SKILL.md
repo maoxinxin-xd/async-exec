@@ -47,7 +47,7 @@ SDK 负责执行、校验、重试、对账这些边界；**结果要什么字�
 | 命令 | 作用 |
 |---|---|
 | `npx async-exec new <id> [--mode poll] [--ts]` | 新建能力目录（定义 + `fixtures/`），模板本身能通过校验 |
-| `npx async-exec validate [路径…] [--config NAME=value] [--driver 包] [--json]` | 校验：元 Schema、拼写、模板、提取路径、场景、规则、错误目录、示例、证据路径 |
+| `npx async-exec validate [路径…] [--config NAME=value] [--driver 包] [--skip-evidence] [--json]` | 校验：元 Schema、拼写、模板、提取路径、场景、规则、错误目录、示例、证据路径 |
 | `npx async-exec dry-run <路径> [--scenario s] [--input JSON\|@文件] [--driver 包]` | 显示补全后的入参和将要发出的请求，不发送；密钥显示为 `<secret:名称>` |
 | `npx async-exec describe <路径> [--scenario s]` | 输出说明卡：Agent 实际看到的扁平 Schema、示例、规则、错误目录 |
 | `npx async-exec build [目录] [--check]` | 生成 `CAPABILITY.md`（TS 定义同时生成 `capability.json`）；`--check` 只检查是否过期 |

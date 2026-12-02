@@ -48,7 +48,7 @@ interface Args {
   drivers: string[];
 }
 
-const BOOLEAN_FLAGS = new Set(["check", "json", "force", "ts", "help", "version"]);
+const BOOLEAN_FLAGS = new Set(["check", "json", "force", "ts", "help", "version", "skip-evidence"]);
 
 function parseArgs(argv: string[]): Args {
   const a: Args = { _: [], flags: {}, config: {}, drivers: [] };
@@ -259,7 +259,7 @@ export interface ValidateResult {
   config: string[];
 }
 
-export async function validateTarget(target: string, opts: { root: string; config: Record<string, string>; drivers?: Driver[] }): Promise<ValidateResult> {
+export async function validateTarget(target: string, opts: { root: string; config: Record<string, string>; drivers?: Driver[]; skipEvidence?: boolean }): Promise<ValidateResult> {
   const drivers = opts.drivers ?? [];
   const r: ValidateResult = { file: target, ok: false, errors: [], warnings: [], suggestions: [], notes: [], scenarios: [], secrets: [], config: [] };
   let loaded: Loaded;
@@ -295,8 +295,9 @@ export async function validateTarget(target: string, opts: { root: string; confi
     r.errors.push(...problemsOf(e));
   }
 
-  // 3) 证据路径
-  r.errors.push(...checkEvidence(def, opts.root));
+  // 3) 证据路径（校验安装来的定义时，证据在发布方的仓库里，可以跳过）
+  if (opts.skipEvidence) r.notes.push("跳过了证据路径检查（--skip-evidence）");
+  else r.errors.push(...checkEvidence(def, opts.root));
 
   // 4) 建议（不影响退出码）：给 Agent 用的说明是否齐全
   const todos = findTodos(def);
@@ -331,7 +332,7 @@ async function cmdValidate(a: Args, io: CliIO): Promise<number> {
   const root = resolve(io.cwd, str(a, "root") ?? ".");
   const drivers = await loadDrivers(a.drivers, io.cwd);
   const results: ValidateResult[] = [];
-  for (const t of collectTargets(a._, io.cwd)) results.push(await validateTarget(t, { root, config: a.config, drivers }));
+  for (const t of collectTargets(a._, io.cwd)) results.push(await validateTarget(t, { root, config: a.config, drivers, skipEvidence: a.flags["skip-evidence"] === true }));
   if (a.flags.json) {
     io.out(JSON.stringify(results, null, 2));
   } else {
@@ -672,6 +673,7 @@ export const HELP = `async-exec —— 能力定义的命令行工具（不发�
       --root <目录>         证据路径的基准目录，缺省当前目录
       --config NAME=value   部署配置（可重复）     --json   机器可读输出
       --driver <包名|文件>   加载第三方 driver（可重复；validate / dry-run / describe / build 都支持）
+      --skip-evidence       不检查证据路径（校验从 npm 安装来的定义时用：证据文件在发布方的仓库里）
   dry-run <路径>            预演：显示补全后的入参和将要发出的请求（不发送；密钥显示为占位符）
       --scenario <名称>     --input <JSON|@文件>（缺省用场景 example）   --config NAME=value
   describe <路径>           输出能力说明卡（Agent 看到的扁平 Schema、示例、规则、错误目录）
