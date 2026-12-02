@@ -490,7 +490,7 @@ describe("场景：SQLite 存储与旧库迁移", () => {
       s.insert({ ...base, id: "new-1", scenario: "layers", clientRequestId: "k1" }); // 同 key、不同场景：允许
       assert.equal(s.findByClientRequestId("cap", "k1", "layers")!.id, "new-1");
       assert.equal(s.findByClientRequestId("cap", "k1")!.id, "old-1");
-      assert.throws(() => s.insert({ ...base, id: "new-2", scenario: "layers", clientRequestId: "k1" }), /UNIQUE/); // 同 key、同场景：拒绝
+      assert.throws(() => s.insert({ ...base, id: "new-2", scenario: "layers", clientRequestId: "k1" }), { name: "ClientRequestConflictError" }); // 同 key、同场景：拒绝
       s.close();
       // 再次打开（迁移幂等）
       const s2 = new SqliteStore(path);

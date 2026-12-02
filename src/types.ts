@@ -436,23 +436,46 @@ export interface ListFilter {
   cursor?: string;
 }
 
+/**
+ * 任务存储。内置 MemoryStore / SqliteStore / PgStore；自己实现时用 `async-exec/testing` 的
+ * `runStoreConformance()` 验证，下面每一条都有对应用例。
+ *
+ * **单实例**：一个存储同一时间只能由一个执行器使用。执行器启动时会接管存储里所有未完成的任务（崩溃恢复），
+ * 两个执行器共用一个存储会重复轮询、甚至把对方正在提交的任务判成 unknown。持久化的实现应在打开时独占
+ * （SqliteStore：锁文件；PgStore：advisory lock），被占用时抛 `StoreInUseError`。
+ *
+ * 契约：
+ * - 读出的记录是**副本**：调用方改它不影响存储；`insert` 之后再改传入的对象也不影响存储。
+ * - 值为 `undefined` 的字段不出现在读出的记录里；JSON 字段（input / result / error / …）原样往返。
+ */
 export interface Store {
+  /**
+   * 插入新任务。`id` 重复时抛错；（capabilityId, scenario ?? "", clientRequestId）在 clientRequestId 存在时**唯一**，
+   * 冲突时必须抛 `ClientRequestConflictError`。检查与写入必须是原子的（并发插入只能成功一个）。
+   */
   insert(rec: TaskRecord): MaybePromise<void>;
   get(id: string): MaybePromise<TaskRecord | undefined>;
   /**
-   * 条件更新。onlyIfStatusIn 不满足（含任务不存在）时返回 undefined，且不写入。
-   * 成功返回更新后的完整记录。
+   * 条件更新，必须是原子的（比较状态与写入不可被打断）：onlyIfStatusIn 不满足（含任务不存在）时返回 undefined，且不写入；
+   * 成功返回更新后的完整记录。patch 里值为 `undefined` 的字段表示**清空**该字段；patch 里没有的字段不变。
    */
   update(
     id: string,
     patch: Partial<Omit<TaskRecord, "id">>,
     opts?: { onlyIfStatusIn?: TaskStatus[] },
   ): MaybePromise<TaskRecord | undefined>;
+  /** 按去重键查找；scenario 缺省与空串等价 */
   findByClientRequestId(capabilityId: string, key: string, scenario?: string): MaybePromise<TaskRecord | undefined>;
+  /**
+   * 按 createdAt 降序、同时间按 id 降序分页。limit 缺省 50、限制在 1–500。nextCursor 只在还有下一页时给出；
+   * 游标格式由实现决定，但无法解析时必须抛错。翻页不重不漏（即使 createdAt 相同）。
+   */
   list(filter: ListFilter): MaybePromise<{ items: TaskRecord[]; nextCursor?: string }>;
-  /** 按状态取全部（崩溃恢复用），按 createdAt 升序 */
+  /** 按状态取全部（崩溃恢复用），按 createdAt 升序、同时间按 id 升序 */
   listByStatuses(statuses: TaskStatus[]): MaybePromise<TaskRecord[]>;
+  /** 删除 finishedAt 早于 ts 的任务，返回删除数；没有 finishedAt 的任务不删 */
   deleteFinishedBefore(ts: number): MaybePromise<number>;
+  /** 释放资源与独占；重复调用无害 */
   close(): MaybePromise<void>;
 }
 

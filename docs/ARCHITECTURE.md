@@ -21,7 +21,7 @@ flowchart TB
   end
 
   caps[("能力定义（开发者维护）<br/>capability.json / .ts")]
-  store[("Store 接口<br/>SqliteStore ｜ MemoryStore")]
+  store[("Store 接口<br/>SqliteStore ｜ PgStore ｜ MemoryStore<br/>单实例：打开即独占")]
 
   subgraph drv["Driver 接口（可替换）"]
     direction TB
@@ -39,7 +39,7 @@ flowchart TB
   drv --> ann --> sm
 ```
 
-SDK 只负责中间这层：任务怎么推进、什么时候重试、错误怎么归类。
+SDK 只负责中间这层：任务怎么推进、什么时候重试、错误怎么归类。一个存储同一时间只归一个执行器（单实例，见 [STORES.md](STORES.md)）。
 **能力定义**（字段、规则、结果要什么、计费标注）由开发者维护；**怎么把请求发出去**交给 driver。
 
 | 图中模块 | 源码 |
@@ -48,7 +48,7 @@ SDK 只负责中间这层：任务怎么推进、什么时候重试、错误怎�
 | 注册与静态检查 | `src/schema.ts`、`src/analyze.ts`、`src/meta-schema.ts`、`src/scenario.ts`、`src/template-lang.ts`、`src/catalog.ts` |
 | 参数校验引擎 | `src/validation.ts`（预编译生成：`src/standalone.ts`） |
 | 结果提取、错误分类与注释 | `src/executor.ts`、`src/driver.ts`（`classifySubmitStatus` / `classifyPollStatus`）、`src/catalog.ts`（`annotate`） |
-| Store | `src/types.ts`（接口）、`src/sqlite-store.ts`、`src/memory-store.ts` |
+| Store | `src/types.ts`（接口与契约）、`src/sqlite-store.ts`、`src/pg-store.ts`、`src/memory-store.ts`；一致性测试 `src/testing/store-conformance.ts`（说明见 [STORES.md](STORES.md)） |
 | Driver | `src/driver.ts`（接口）、`src/drivers/http.ts`、`src/drivers/cindy-media.ts`、`src/drivers/index.ts` |
 | 能力定义 | `capabilities/*/capability.ts` → 生成 `capability.json` / `CAPABILITY.md` |
 
@@ -159,7 +159,7 @@ flowchart TB
   subgraph node["Node 应用 · 入口 async-exec"]
     direction TB
     n1["core 全部能力"]
-    n2["SqliteStore（better-sqlite3）"]
+    n2["SqliteStore ｜ PgStore"]
     n3["registerFile / registerDir"]
     n4["generateStandaloneValidators"]
   end
@@ -188,7 +188,7 @@ flowchart TB
 
 | 图中模块 | 源码 |
 |---|---|
-| Node 入口 | `src/index.ts`（= `src/core.ts` + SQLite、文件加载、预编译生成） |
+| Node 入口 | `src/index.ts`（= `src/core.ts` + SQLite / PostgreSQL 存储、文件加载、预编译生成）；测试工具 `src/testing.ts`（`async-exec/testing`） |
 | 可移植入口 | `src/core.ts`；检查脚本 `scripts/check-portable.ts` |
 | 插件构建 | `apps/cindy-plugin/scripts/build.ts`（清单定义 `apps/cindy-plugin/src/manifest.ts`） |
 | 插件运行 | 沙箱入口 `apps/cindy-plugin/src/main.ts`、工具逻辑 `apps/cindy-plugin/src/app.ts`；打包产物测试 `apps/cindy-plugin/test/run-bundle.mjs` |

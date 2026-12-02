@@ -9,7 +9,7 @@ export { MemoryStore } from "./memory-store.js";
 export { defineCapability, strictify } from "./schema.js";
 export { analyzeCapability, type CapabilityReport } from "./analyze.js";
 export { parseTemplateString, parseRef, collectRefs, type Ref, type Segment } from "./template-lang.js";
-export { CapabilityError, CapabilityNotFoundError, ScenarioError, ResolveError, TemplateError, TemplateSyntaxError, SecretNotFoundError } from "./errors.js";
+export { CapabilityError, CapabilityNotFoundError, ScenarioError, ResolveError, TemplateError, TemplateSyntaxError, SecretNotFoundError, ClientRequestConflictError, StoreInUseError } from "./errors.js";
 export { parseAddress, addressOf, project, runChecks } from "./scenario.js";
 export { isTerminal, TERMINAL_STATUSES } from "./types.js";
 export type * from "./types.js";

@@ -34,6 +34,10 @@
     "./core": {
       "types": "./dist/core.d.ts",
       "default": "./dist/core.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "default": "./dist/testing.js"
     }
   },
   "files": [
@@ -58,7 +62,8 @@
     "check:portable": "tsx scripts/check-portable.ts",
     "test:apps": "npm run test --workspaces --if-present",
     "typecheck:apps": "npm run typecheck --workspaces --if-present",
-    "app:cindy:build": "npm run build -w @async-exec/cindy-plugin"
+    "app:cindy:build": "npm run build -w @async-exec/cindy-plugin",
+    "test:pg": "tsx scripts/test-pg.ts"
   },
   "dependencies": {
     "ajv": "^8.17.1",
@@ -70,7 +75,9 @@
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.11",
     "@types/node": "^22.10.0",
+    "@types/pg": "^8.23.1",
     "esbuild": "^0.25.12",
+    "pg": "^8.23.1",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"
   }

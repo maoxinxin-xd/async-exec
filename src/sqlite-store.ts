@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import { closeSync, existsSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
+import { ClientRequestConflictError, StoreInUseError } from "./errors.js";
 import type { ListFilter, Store, TaskRecord, TaskStatus } from "./types.js";
 
 const SCHEMA = `
@@ -70,8 +71,10 @@ const FIELDS: Array<[keyof TaskRecord, string, Kind]> = [
 ];
 
 function enc(v: unknown, kind: Kind): unknown {
-  if (v === undefined || v === null) return null;
+  if (v === undefined) return null;
+  // JSON 列里的 null 是值（如校验失败时原样保存的入参 null），存成文本 "null"；SQL NULL 只表示“没有这个字段”
   if (kind === "json") return JSON.stringify(v);
+  if (v === null) return null;
   if (kind === "bool") return v ? 1 : 0;
   return v;
 }
@@ -108,7 +111,7 @@ export interface SqliteStoreOptions {
 }
 
 /**
- * 默认存储。v1 仅支持单进程：对文件库使用 `<path>.lock` 防止两个 executor 同时操作同一个库。
+ * 默认存储。单实例：对文件库使用 `<path>.lock` 独占，防止两个执行器同时操作同一个库（被占用时抛 StoreInUseError）。
  */
 export class SqliteStore implements Store {
   private db: Database.Database;
@@ -155,9 +158,9 @@ export class SqliteStore implements Store {
           /* 锁文件刚被删 */
         }
         if (pid && pid !== process.pid && isProcessAlive(pid)) {
-          throw new Error(`Store is locked by another process (pid ${pid}): ${lockPath}`);
+          throw new StoreInUseError(`Store is locked by another process (pid ${pid}): ${lockPath}. async-exec supports a single executor per store.`);
         }
-        if (pid === process.pid) throw new Error(`Store is already open in this process: ${lockPath}`);
+        if (pid === process.pid) throw new StoreInUseError(`Store is already open in this process: ${lockPath}. async-exec supports a single executor per store.`);
         // 持有者已不存在 → 陈旧锁，清理后重试
         try {
           unlinkSync(lockPath);
@@ -183,7 +186,15 @@ export class SqliteStore implements Store {
   insert(rec: TaskRecord): void {
     const cols = ["id", ...FIELDS.map((f) => f[1])];
     const vals = [rec.id, ...FIELDS.map(([f, , k]) => enc((rec as unknown as Record<string, unknown>)[f as string], k))];
-    this.db.prepare(`INSERT INTO tasks (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`).run(...vals);
+    try {
+      this.db.prepare(`INSERT INTO tasks (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`).run(...vals);
+    } catch (e) {
+      // 去重索引冲突 → 契约规定的错误类型；id 冲突等其他约束原样抛出
+      if ((e as { code?: string }).code === "SQLITE_CONSTRAINT_UNIQUE" && rec.clientRequestId !== undefined && /uq_tasks_client_req/.test(String((e as Error).message))) {
+        throw new ClientRequestConflictError(rec.capabilityId, rec.clientRequestId, rec.scenario);
+      }
+      throw e;
+    }
   }
 
   get(id: string): TaskRecord | undefined {

@@ -2,7 +2,7 @@ import { annotate, defaultNextAction, normalizeRules, type MatchCtx } from "./ca
 import { execOf } from "./execution.js";
 import { Emitter } from "./emitter.js";
 import type { CapabilityReport } from "./analyze.js";
-import { CapabilityError, CapabilityNotFoundError, ResolveError, ScenarioError, SecretNotFoundError, TemplateError } from "./errors.js";
+import { CapabilityError, CapabilityNotFoundError, ClientRequestConflictError, ResolveError, ScenarioError, SecretNotFoundError, StoreInUseError, TemplateError } from "./errors.js";
 import { DEFAULT_POLL_TIMING, taskError, type Driver, type DriverContext, type DriverRegistry, type DriverReply, type PollResult, type SubmitResult } from "./driver.js";
 import { builtinDrivers } from "./drivers/index.js";
 import { debugSnapshot } from "./http.js";
@@ -124,6 +124,9 @@ export function toPublic(r: TaskRecord): Task {
   };
 }
 
+/** 每个 Store 对象当前归哪个执行器（单实例：同一个存储不能被两个执行器同时使用） */
+const storeOwners = new WeakMap<object, object>();
+
 export class Executor extends Emitter {
   private readonly store: Store;
   private readonly secrets: SecretProvider;
@@ -228,6 +231,11 @@ export class Executor extends Emitter {
   /** 崩溃恢复并开始工作。createExecutor() 会自动调用。 */
   async start(): Promise<void> {
     if (this.started) return;
+    const owner = storeOwners.get(this.store);
+    if (owner && owner !== this) {
+      throw new StoreInUseError("This store is already used by another running executor. async-exec supports a single executor per store; stop() the other one first.");
+    }
+    storeOwners.set(this.store, this);
     this.started = true;
     this.stopped = false;
     const now = this.now();
@@ -268,6 +276,7 @@ export class Executor extends Emitter {
    * 不关闭 store。
    */
   stop(): void {
+    if (storeOwners.get(this.store) === this) storeOwners.delete(this.store);
     this.stopped = true;
     this.started = false;
     for (const t of this.timers.values()) clearTimeout(t);
@@ -324,7 +333,16 @@ export class Executor extends Emitter {
       updatedAt: now,
       finishedAt: prepared.ok ? undefined : now,
     };
-    await this.store.insert(rec); // 先落库，再返回
+    try {
+      await this.store.insert(rec); // 先落库，再返回
+    } catch (e) {
+      // 并发的重复提交：先查重时都没看到，插入时只有一个能成功 → 其余收敛到已有任务
+      if (e instanceof ClientRequestConflictError && opts.clientRequestId) {
+        const dup = await this.store.findByClientRequestId(id, opts.clientRequestId, scenario);
+        if (dup) return { taskId: dup.id };
+      }
+      throw e;
+    }
     this.emitUpdate(rec);
     if (prepared.ok) {
       this.enqueue(rec);

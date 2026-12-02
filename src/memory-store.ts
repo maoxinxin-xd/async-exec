@@ -1,4 +1,5 @@
 import type { ListFilter, Store, TaskRecord, TaskStatus } from "./types.js";
+import { ClientRequestConflictError } from "./errors.js";
 import { clone } from "./util.js";
 
 /**
@@ -11,7 +12,7 @@ export class MemoryStore implements Store {
   insert(rec: TaskRecord): void {
     if (this.rows.has(rec.id)) throw new Error(`UNIQUE constraint failed: tasks.id (${rec.id})`);
     if (rec.clientRequestId !== undefined && this.findByClientRequestId(rec.capabilityId, rec.clientRequestId, rec.scenario)) {
-      throw new Error("UNIQUE constraint failed: tasks.capability_id, scenario, client_request_id");
+      throw new ClientRequestConflictError(rec.capabilityId, rec.clientRequestId, rec.scenario);
     }
     this.rows.set(rec.id, clone(rec));
   }
@@ -79,6 +80,6 @@ export class MemoryStore implements Store {
   }
 
   close(): void {
-    /* 无资源 */
+    /* 无资源；单实例约束由执行器保证（同一个 Store 对象不能被两个执行器同时使用） */
   }
 }

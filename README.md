@@ -1,6 +1,6 @@
 # async-exec
 
-Schema 驱动的统一异步执行器（TypeScript，嵌入式，SQLite 持久化；也有可在浏览器/插件沙箱里运行的可移植核心）。
+Schema 驱动的统一异步执行器（TypeScript，嵌入式；存储可换：SQLite 默认，也支持 PostgreSQL 与内存；有可在浏览器/插件沙箱里运行的可移植核心）。
 开发者用 Schema 声明能力；调用方传符合 Schema 的参数，**立即拿到一个 uuid taskId**；
 无论上游是同步还是异步，都在后台推进，通过 `get / wait / list / cancel` 查询。
 
@@ -67,6 +67,8 @@ const task = await ex.wait(taskId, { timeoutMs: 30_000 }); // 或自己轮询 ex
 | 轮询 | 请求失败退避重试，连续失败超 `maxPollFailures` 才终止；未映射的远端状态 → `failed/RESULT_INVALID`（不会无限轮询） |
 | 取消 | 有 `http.cancel` 就调用，`remoteCancelled` 记录远端是否确认；pending 直接取消 |
 | 崩溃恢复 | 发请求前写 `submitting` 标记。重启：`running`→恢复轮询；`submitting`→幂等则同 taskId 重发，否则 `unknown`；`pending`→正常执行 |
+| 单实例 | 一个存储同一时间只能由一个执行器使用（多进程 / 多机共享同一个库**不支持**）；打开时独占，被占用抛 `StoreInUseError`。见 [docs/STORES.md](docs/STORES.md) |
+| 去重 | `clientRequestId` 按（能力, 场景）唯一；并发的重复提交收敛到同一个任务，只发一次请求 |
 | 配置 | `{{config.X}}`：声明在能力里，注册时校验；URL 插值里原样插入；每次请求时读取、不进快照 |
 | 密钥 | 经 `SecretProvider` 取用，不落库；`debug` 快照与 `result` 里出现的密钥明文会被打码为 `***` |
 | 版本 | 任务保存提交时的能力快照；同 id 同版本不同内容的重复注册会被拒绝 |
@@ -98,10 +100,10 @@ const task = await ex.wait(taskId, { timeoutMs: 30_000 }); // 或自己轮询 ex
 ## v1 边界
 
 - 内置 driver：`http`（sync / poll）与 `cindy-media`（sync）；第三方可按 `Driver` 接口接入（名字以 `x-` 开头）。webhook 留到 v2。
-- 没有代码钩子：需要逻辑的厂商暂不支持（计划用 `{{= … }}` 声明式表达式层，而不是代码）。
-- 单进程：文件库用 `<db>.lock` 防止并发打开；多进程共享需自行实现 `Store` 并加租约。
-- `unknown` 任务暂无“人工对账”接口。
-- `better-sqlite3` 是原生模块，打包进插件时需要带上对应平台的二进制。
+- 代码钩子（结果钩子 / 校验钩子）只作为最后手段，不可移植、不进 JSON 定义；声明式表达式层 `{{= … }}` 预留给将来。
+- **只支持单实例**：一个存储同一时间只能由一个执行器使用。这不是换一个 Store 能解决的——执行器启动时会接管存储里所有未完成的任务，
+  排队、并发上限、完成通知、取消信号都在进程内；横向扩展需要在执行器里加任务认领与租约，目前不做。原因与做法见 [docs/STORES.md](docs/STORES.md)。
+- `better-sqlite3` 是原生模块，打包进插件时需要带上对应平台的二进制；插件沙箱里用 `MemoryStore`。
 
 ## 标准结构与边界
 
@@ -131,6 +133,17 @@ SDK 不用 `allOf / if / then`，而是让每种用法拥有自己的**扁平 Sc
 `CAPABILITY.md` 由定义生成，`fixtures/` 是真实响应固件。目前有 `image.seedream-5-pro`（http 直连网关；✅ 真实调用验证：文生图、图生图、图层拆分、RGBA）和 `image.seedream-5-pro.cindy-media`（经 Cindy 插件宿主；✅ 文生图、单图生图经验证插件真实生成，字段边界经不计费探针确认）。两者同源但各自独立维护。
 约定与新增流程见 [capabilities/README.md](capabilities/README.md)。
 
+## 存储
+
+| 存储 | 入口 | 持久化 |
+|---|---|---|
+| `SqliteStore`（默认） | `async-exec` | 文件 |
+| `PgStore` | `async-exec`（传入 `pg.Pool`，不强制依赖 `pg`） | PostgreSQL |
+| `MemoryStore` | `async-exec/core` | 否 |
+
+三者跑同一套一致性测试。自己实现 `Store`（如 MySQL、Redis）时用 `async-exec/testing` 的 `runStoreConformance()` 验证。
+详见 [docs/STORES.md](docs/STORES.md)。
+
 ## 在插件沙箱里运行
 
 `import … from "async-exec/core"` 不依赖 Node：用 `MemoryStore` 存任务；沙箱禁止 `eval` 时，用构建期生成的预编译校验器
@@ -144,13 +157,14 @@ SDK 不用 `allOf / if / then`，而是让每种用法拥有自己的**扁平 Sc
 | `src/` | SDK 本体（npm 包 `async-exec`，发布时只带 `dist/`、`schema/`） |
 | `capabilities/` | 能力定义与验证记录（见上） |
 | `apps/cindy-plugin/` | Cindy 插件应用（npm workspace，私有，不发布） |
-| `docs/` | 规范与[架构图](docs/ARCHITECTURE.md) |
+| `docs/` | 规范、[存储](docs/STORES.md)与[架构图](docs/ARCHITECTURE.md) |
 | `schema/` | 能力定义的元 Schema |
 
 ## 开发
 
 ```
-npm test                 # SDK：343 个用例，使用本地 mock 厂商（test/mock-vendor.ts）与模拟宿主
+npm test                 # SDK：394 个用例，使用本地 mock 厂商（test/mock-vendor.ts）与模拟宿主
+npm run test:pg          # PgStore：起一个临时 PostgreSQL 跑一致性测试，结束后删除（需要本机装有 PostgreSQL）
 npm run check:portable   # 可移植核心不得引入 Node 专属模块
 npm run build
 

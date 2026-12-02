@@ -278,33 +278,3 @@ describe("预编译校验器与 Ajv 运行时等价", () => {
     assert.throws(() => new Executor({ store: new MemoryStore(), drivers: [cindyMediaDriver({ send })] }).register(seedream5ProCindyMedia), /precompiled|not found|missing/i);
   });
 });
-
-describe("MemoryStore 与 SqliteStore 行为一致", () => {
-  const rec = (id: string, over: Partial<TaskRecord> = {}): TaskRecord => ({
-    id, capabilityId: "c", scenario: "s", capabilityVersion: "1", capabilitySnapshot: {} as CapabilityDef, status: "pending",
-    submitting: false, input: { n: id }, submitAttempts: 0, pollCount: 0, pollFailures: 0, createdAt: 1, updatedAt: 1, ...over,
-  });
-  async function exercise(s: Store) {
-    const out: unknown[] = [];
-    await s.insert(rec("a", { clientRequestId: "k", createdAt: 1 }));
-    await s.insert(rec("b", { clientRequestId: "k", scenario: "t", createdAt: 2 }));
-    await s.insert(rec("c", { status: "succeeded", createdAt: 3, finishedAt: 3 }));
-    out.push(!!(await s.update("a", { status: "running" }, { onlyIfStatusIn: ["pending"] })));
-    out.push(!!(await s.update("a", { status: "succeeded" }, { onlyIfStatusIn: ["pending"] })));
-    out.push(!!(await s.update("zzz", { status: "running" })));
-    const got = (await s.get("a"))!;
-    (got.input as any).n = "mutated";
-    out.push((await s.get("a"))!.input, (await s.get("a"))!.status);
-    out.push((await s.findByClientRequestId("c", "k", "s"))?.id, (await s.findByClientRequestId("c", "k", "t"))?.id, (await s.findByClientRequestId("c", "k", "u"))?.id);
-    out.push((await s.listByStatuses(["pending", "running"])).map((r) => r.id));
-    const p1 = await s.list({ limit: 2 } as any);
-    const p2 = await s.list({ limit: 2, cursor: p1.nextCursor } as any);
-    out.push(p1.items.map((r) => r.id), p2.items.map((r) => r.id), p2.nextCursor);
-    out.push(await s.deleteFinishedBefore(10), (await s.get("c"))?.id);
-    await s.close();
-    return out;
-  }
-  it("同一套操作，两种存储结果完全一致", async () => {
-    assert.deepEqual(await exercise(new MemoryStore()), await exercise(new SqliteStore(":memory:")));
-  });
-});

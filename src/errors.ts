@@ -49,3 +49,29 @@ export class ResolveError extends Error {
     this.name = "ResolveError";
   }
 }
+
+/**
+ * Store 契约：`insert` 遇到（能力 id, 场景, clientRequestId）已存在时**必须**抛出它（而不是普通错误），
+ * 执行器据此把并发的重复提交收敛到同一个任务。
+ */
+export class ClientRequestConflictError extends Error {
+  constructor(
+    public readonly capabilityId: string,
+    public readonly clientRequestId: string,
+    public readonly scenario?: string,
+  ) {
+    super(`A task with clientRequestId "${clientRequestId}" already exists for ${capabilityId}${scenario ? `#${scenario}` : ""}`);
+    this.name = "ClientRequestConflictError";
+  }
+}
+
+/**
+ * 存储已被另一个执行器占用。async-exec **只支持单实例**：一个存储（一个库 / 一张表）同一时间只能由一个执行器使用，
+ * 无论它们在同一进程还是不同进程、不同机器。
+ */
+export class StoreInUseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StoreInUseError";
+  }
+}
