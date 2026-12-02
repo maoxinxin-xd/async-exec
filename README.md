@@ -135,14 +135,28 @@ SDK 不用 `allOf / if / then`，而是让每种用法拥有自己的**扁平 Sc
 
 `import … from "async-exec/core"` 不依赖 Node：用 `MemoryStore` 存任务；沙箱禁止 `eval` 时，用构建期生成的预编译校验器
 （`generateStandaloneValidators` + `precompiledEngine`），结果与运行时 Ajv 一致。
-[`examples/cindy-plugin-seedream/`](examples/cindy-plugin-seedream/) 是一个完整的 Cindy 插件示例。详见 [docs/SCHEMA.md](docs/SCHEMA.md#执行方式-execution-与-driver)。
+[`apps/cindy-plugin/`](apps/cindy-plugin/) 是仓库里维护的 Cindy 插件应用（Seedream 5 Pro，经宿主媒体直调）。详见 [docs/SCHEMA.md](docs/SCHEMA.md#执行方式-execution-与-driver)。
+
+## 仓库结构
+
+| 目录 | 内容 |
+|---|---|
+| `src/` | SDK 本体（npm 包 `async-exec`，发布时只带 `dist/`、`schema/`） |
+| `capabilities/` | 能力定义与验证记录（见上） |
+| `apps/cindy-plugin/` | Cindy 插件应用（npm workspace，私有，不发布） |
+| `docs/` | 规范与[架构图](docs/ARCHITECTURE.md) |
+| `schema/` | 能力定义的元 Schema |
 
 ## 开发
 
 ```
-npm test        # 343 个用例，使用本地 mock 厂商（test/mock-vendor.ts）与模拟宿主
+npm test                 # SDK：343 个用例，使用本地 mock 厂商（test/mock-vendor.ts）与模拟宿主
 npm run check:portable   # 可移植核心不得引入 Node 专属模块
 npm run build
+
+npm run test:apps        # 各应用：构建 + 测试（含在禁止 eval 的环境里跑打包产物）
+npm run typecheck:apps
+npm run app:cindy:build  # 只构建 Cindy 插件 → apps/cindy-plugin/plugin/
 ```
 
 ## 安全须知

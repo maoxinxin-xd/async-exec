@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "../..",
+    "noEmit": true,
+    "resolveJsonModule": true,
+    "paths": {
+      "async-exec": ["../../src/index.ts"],
+      "async-exec/core": ["../../src/core.ts"],
+      "@capabilities/*": ["../../capabilities/*"]
+    }
+  },
+  "include": ["src", "scripts", "test"]
+}

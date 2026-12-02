@@ -2,10 +2,11 @@
   "schemaVersion": 3,
   "minCindyVersion": "0.1.155",
   "id": "async-exec-seedream",
-  "name": "Seedream 异步生成（async-exec 验证）",
-  "description": "临时验证插件：用 async-exec SDK 的 cindy-media driver，经宿主媒体直调用 Seedream 5 Pro 生成图片；提交即返回任务号，后台执行，可查询状态。",
-  "whenToUse": "仅在用户要求用 async-exec / cindy-media driver 验证插件生成 Seedream 图片、查询该插件的任务或检查其运行环境时使用；普通画图需求不要用它。",
-  "version": "0.1.0",
+  "name": "Seedream 5 Pro（async-exec）",
+  "description": "用 async-exec SDK 的 cindy-media driver，经 Cindy 宿主的媒体直调调用 Seedream 5 Pro：文生图、图生图、多图融合。提交即返回任务号，生成在后台进行，可随时查询状态。",
+  "whenToUse": "用户明确要求用这个插件、async-exec 或 Seedream 5 Pro（经 Cindy 额度）生成图片，或查询它的任务时使用；没有指定时，普通画图需求优先用 Cindy 自带的图片生成。",
+  "version": "0.2.0",
+  "releaseNotes": "从验证示例升级为仓库内维护的应用：去掉临时诊断工具 debug_media_request；任务查询会显示排队中 / 等待上游与已等待秒数。",
   "entry": "main.js",
   "command": "seedream-sdk",
   "cindy": {
@@ -80,7 +81,7 @@
     },
     {
       "name": "seedream_task",
-      "description": "查询 seedream_generate 的任务。未完成时最多等待 waitSeconds 秒（默认 20，上限 25），返回状态、图片链接（24 小时有效）、用量，或错误（含 nextAction 与 hint）。status 为 unknown 时表示结果不明：不要重新提交，先确认是否已扣费。",
+      "description": "查询 seedream_generate 的任务。未完成时最多等待 waitSeconds 秒（默认 20，上限 25），返回状态、图片链接（24 小时有效）、用量，或错误（含 nextAction 与 hint）。未完成时 phase 为 queued（排队中）或 waiting_upstream（请求已发出、在等上游），waitedSeconds 为已等待秒数。status 为 unknown 时表示结果不明：不要重新提交，先确认是否已扣费。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -114,27 +115,10 @@
     },
     {
       "name": "env_check",
-      "description": "检查插件沙箱运行环境（是否允许动态代码、Web Crypto、AbortSignal 等）以及 SDK 构建版本与校验引擎。不发任何请求。",
+      "description": "检查插件沙箱运行环境（是否允许动态代码、Web Crypto、AbortSignal 等）以及构建版本与校验引擎。不发任何请求。",
       "parameters": {
         "type": "object",
         "properties": {}
-      }
-    },
-    {
-      "name": "debug_media_request",
-      "description": "临时诊断工具：绕过 SDK，把 body 原样发给宿主媒体直调（image.generate / bytedance-seed/seedream-5-pro），返回宿主原始回复。只用于验证通道行为；合法请求会真实生成并计费。仅在用户明确要求诊断时使用。",
-      "approval": "each-call",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "body": {
-            "type": "object",
-            "description": "原样发送的请求体（不含 model）"
-          }
-        },
-        "required": [
-          "body"
-        ]
       }
     }
   ]

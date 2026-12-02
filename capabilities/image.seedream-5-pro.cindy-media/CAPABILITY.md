@@ -76,5 +76,5 @@ Seedream 5.0 pro，经 Cindy 插件宿主的媒体直调：文生图、单图生
 - `capabilities/image.seedream-5-pro.cindy-media/fixtures/text2image.json`
 - `capabilities/image.seedream-5-pro.cindy-media/fixtures/image2image.json`
 - `capabilities/image.seedream-5-pro.cindy-media/fixtures/probes.json`
-- `examples/cindy-plugin-seedream/smoke.mjs`
+- `apps/cindy-plugin/test/run-bundle.mjs`
 - `test/cindy-media.test.ts`

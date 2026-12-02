@@ -70,7 +70,7 @@ export const seedream5ProCindyMedia = defineCapability({
     { text: "model 由能力定义给出、由宿主注入；请求体里不出现 model。网关地址、凭证与计费由宿主管理，所以本能力没有 config 和 secrets。", enforcedBy: "sdk", verified: "2026-12-02", evidence: ["test/cindy-media.test.ts"] },
     { text: "size 档位只定总像素，宽高比由模型按 prompt 决定（实测 1K 出 1248x832）。要固定比例请传 宽x高。", fields: ["size"], enforcedBy: "none", verified: "2026-12-02", evidence: ["capabilities/image.seedream-5-pro.cindy-media/fixtures/text2image.json"] },
     { text: "image 最多 10 张；size 不接受 4K / auto 和超出像素上限或宽高比 1/16–16 的 宽x高。", fields: ["image", "size"], enforcedBy: "sdk", verified: "2026-12-02", evidence: ["test/cindy-media.test.ts"] },
-    { text: "只能在 Cindy 插件里运行：插件清单需声明 \"cindy\": { \"models\": [\"media_request\"] } 并经用户安装审批；否则宿主拒绝，任务以 CONFIG 失败。", enforcedBy: "gateway", verified: "2026-12-02", evidence: ["examples/cindy-plugin-seedream/smoke.mjs"] },
+    { text: "只能在 Cindy 插件里运行：插件清单需声明 \"cindy\": { \"models\": [\"media_request\"] } 并经用户安装审批；否则宿主拒绝，任务以 CONFIG 失败。", enforcedBy: "gateway", verified: "2026-12-02", evidence: ["apps/cindy-plugin/test/run-bundle.mjs"] },
   ],
 
   // ───────────────────────── 错误目录：只注释，不改错误码与重试逻辑 ─────────────────────────
@@ -88,7 +88,7 @@ export const seedream5ProCindyMedia = defineCapability({
   verified: {
     date: "2026-12-02",
     notes: "在 Cindy 0.1.155 上经插件 async-exec-seedream 真实生成：文生图 1K 约 18 秒；单图生图（公网 URL 参考图）1K 约 59 秒，usage.input_images=1，用量与文生图相同。字段边界经 4 次不计费探针确认。多图融合未在本通道实测。",
-    evidence: ["capabilities/image.seedream-5-pro.cindy-media/fixtures/text2image.json", "capabilities/image.seedream-5-pro.cindy-media/fixtures/image2image.json", "capabilities/image.seedream-5-pro.cindy-media/fixtures/probes.json", "examples/cindy-plugin-seedream/smoke.mjs", "test/cindy-media.test.ts"],
+    evidence: ["capabilities/image.seedream-5-pro.cindy-media/fixtures/text2image.json", "capabilities/image.seedream-5-pro.cindy-media/fixtures/image2image.json", "capabilities/image.seedream-5-pro.cindy-media/fixtures/probes.json", "apps/cindy-plugin/test/run-bundle.mjs", "test/cindy-media.test.ts"],
   },
 
   output: {

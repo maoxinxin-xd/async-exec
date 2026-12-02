@@ -225,7 +225,7 @@ setValidatorEngine(precompiledEngine(validators));
 ```
 
 预编译与运行时用同一套 Ajv 选项，校验结果和报错完全一致（有测试保证）；能力定义变了要重新生成，缺项时会明确报错。
-完整示例见 [`examples/cindy-plugin-seedream/`](../examples/cindy-plugin-seedream/)。
+完整实现见插件应用 [`apps/cindy-plugin/`](../apps/cindy-plugin/)。
 
 ## 密钥 `secrets`
 

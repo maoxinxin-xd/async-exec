@@ -1,6 +1,6 @@
 /**
- * 沙箱等价冒烟测试：在禁止动态代码的 Node 里加载打包好的 plugin/main.js，伪造宿主 cindy，走完整工具流程。
- *   node --disallow-code-generation-from-strings examples/cindy-plugin-seedream/smoke.mjs
+ * 沙箱等价测试：在禁止动态代码的 Node 里加载打包好的 plugin/main.js，伪造宿主 cindy，走完整工具流程。
+ * 由 test/bundle.test.ts 以 `node --disallow-code-generation-from-strings` 启动；也可单独运行（先 npm run build）。
  * 输出一行 JSON 报告；任何断言失败以非 0 退出。
  */
 import { pathToFileURL } from "node:url";
@@ -29,7 +29,7 @@ globalThis.cindy = {
   },
 };
 
-await import(pathToFileURL(join(here, "plugin/main.js")).href);
+await import(pathToFileURL(join(here, "../plugin/main.js")).href);
 let n = 0;
 const call = (tool, args = {}) => new Promise((resolve) => { const callId = `c${++n}`; results.set(callId, resolve); handler({ type: "tool-call", tool, args, callId }); });
 const fail = (msg, extra) => { console.error("SMOKE FAIL:", msg, JSON.stringify(extra ?? {}).slice(0, 600)); process.exit(1); };
@@ -68,6 +68,9 @@ const card = (await call("seedream_capability")).result;
 if (card.address !== "image.seedream-5-pro.cindy-media#generate" || card.inputSchema.additionalProperties !== false) fail("card", card);
 const nf = await call("seedream_task", { taskId: "nope", waitSeconds: 0 });
 if (nf.ok !== false || nf.errorCode !== "TASK_NOT_FOUND") fail("not found", nf);
+const gone = await call("debug_media_request", { body: {} });
+if (gone.ok !== false || gone.errorCode !== "UNKNOWN_TOOL") fail("debug tool should be gone", gone);
+if (typeof env.build !== "string" || !env.build) fail("build id", env);
 
-console.log(JSON.stringify({ ok: true, env: { evalAllowed: env.evalAllowed, validatorEngine: env.validatorEngine, sdkBuild: env.sdkBuild }, requests: sent.length }));
+console.log(JSON.stringify({ ok: true, env: { evalAllowed: env.evalAllowed, validatorEngine: env.validatorEngine, build: env.build }, requests: sent.length }));
 process.exit(0);

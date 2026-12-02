@@ -190,12 +190,12 @@ flowchart TB
 |---|---|
 | Node 入口 | `src/index.ts`（= `src/core.ts` + SQLite、文件加载、预编译生成） |
 | 可移植入口 | `src/core.ts`；检查脚本 `scripts/check-portable.ts` |
-| 插件构建 | `examples/cindy-plugin-seedream/build.ts` |
-| 插件运行 | `examples/cindy-plugin-seedream/src/main.ts`；冒烟 `examples/cindy-plugin-seedream/smoke.mjs` |
+| 插件构建 | `apps/cindy-plugin/scripts/build.ts`（清单定义 `apps/cindy-plugin/src/manifest.ts`） |
+| 插件运行 | 沙箱入口 `apps/cindy-plugin/src/main.ts`、工具逻辑 `apps/cindy-plugin/src/app.ts`；打包产物测试 `apps/cindy-plugin/test/run-bundle.mjs` |
 
 ## 维护约定
 
 - 图用 Mermaid 写在本文件里，GitHub 和多数编辑器可直接渲染；改图只改这里，不另存图片。
-- 以下改动需要同步更新对应的图和源码表：新增或删除 driver、Store 实现、任务状态或状态转移、提交结果类型、入口（`core` / `index`）导出范围、示例插件的构建步骤。
+- 以下改动需要同步更新对应的图和源码表：新增或删除 driver、Store 实现、任务状态或状态转移、提交结果类型、入口（`core` / `index`）导出范围、插件应用的构建步骤。
 - 新增能力**不需要**改图，除非它引入了新的执行通道；能力本身的说明在各自的 `CAPABILITY.md`。
 - 每张图保持在一屏内可读；装不下就拆成新的一节，不要把字缩小。
