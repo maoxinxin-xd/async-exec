@@ -221,6 +221,8 @@ setValidatorEngine(precompiledEngine(validators));
 ```
 
 预编译与运行时用同一套 Ajv 选项，校验结果和报错完全一致（有测试保证）；能力定义变了要重新生成，缺项时会明确报错。
+生成的代码会 `require` Ajv 的少量运行时模块（如 `ajv/dist/runtime/ucs2length`），所以**打包它的项目要把 `ajv`（^8）列为自己的依赖**——
+别指望经 `@miragari/async-exec` 间接装上（pnpm 等严格布局、或用 `npm link` / `file:` 联调时都解析不到）。
 完整实现见 [async-exec-cindy](https://github.com/maoxinxin-xd/async-exec-cindy) 里的 Cindy 插件应用。
 
 ## 密钥 `secrets`

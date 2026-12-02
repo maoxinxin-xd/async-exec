@@ -207,7 +207,7 @@ setValidatorEngine(precompiledEngine(validators)); // needed where CSP forbids e
 const executor = await createExecutor({ store: new MemoryStore() }, [capability]);
 ```
 
-The `/core` entry depends on no Node modules. The Cindy plugin in [async-exec-cindy](https://github.com/maoxinxin-xd/async-exec-cindy) is a complete, real example.
+The generated validators reference small Ajv runtime modules, so a project that bundles them should list `ajv` (^8) as a direct dependency. The `/core` entry depends on no Node modules. The Cindy plugin in [async-exec-cindy](https://github.com/maoxinxin-xd/async-exec-cindy) is a complete, real example.
 
 ## For AI agents
 

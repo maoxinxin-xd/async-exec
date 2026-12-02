@@ -201,7 +201,7 @@ setValidatorEngine(precompiledEngine(validators)); // 禁止 eval 的环境（CS
 const executor = await createExecutor({ store: new MemoryStore() }, [capability]);
 ```
 
-`/core` 入口不依赖任何 Node 模块。[async-exec-cindy](https://github.com/maoxinxin-xd/async-exec-cindy) 里的 Cindy 插件是完整的实际例子。
+生成的校验器会引用 Ajv 的运行时小模块，打包它的项目请把 `ajv`（^8）加为直接依赖。`/core` 入口不依赖任何 Node 模块。[async-exec-cindy](https://github.com/maoxinxin-xd/async-exec-cindy) 里的 Cindy 插件是完整的实际例子。
 
 ## 给 AI / Agent 用
 
