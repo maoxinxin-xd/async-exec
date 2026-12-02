@@ -1,0 +1,132 @@
+# async-exec
+
+Schema 驱动的统一异步执行器（TypeScript，嵌入式，SQLite 持久化）。
+开发者用 Schema 声明能力；调用方传符合 Schema 的参数，**立即拿到一个 uuid taskId**；
+无论上游是同步还是异步，都在后台推进，通过 `get / wait / list / cancel` 查询。
+
+```ts
+import { createExecutor, SqliteStore, defineCapability, envSecrets } from "async-exec";
+
+const gen = defineCapability({
+  id: "image.generate",
+  input: {
+    type: "object",
+    required: ["prompt"],
+    properties: {
+      prompt: { type: "string" },
+      tier: { enum: ["draft", "best"] },
+      quality: { enum: ["low", "high"], default: "low" },   // 缺省值
+    },
+  },
+  intentMap: { tier: { draft: { quality: "low" }, best: { quality: "high" } } },
+  output: { type: "object", required: ["url"] },
+  http: {
+    submit: { method: "POST", url: "https://api.example.com/v1/images",
+              headers: { Authorization: "Bearer {{secret.EXAMPLE_KEY}}" },
+              body: { prompt: "{{input.prompt}}", quality: "{{input.quality}}" } },
+    poll:   { method: "GET", url: "https://api.example.com/v1/images/{{remoteId}}", intervalMs: 2000 },
+    cancel: { method: "DELETE", url: "https://api.example.com/v1/images/{{remoteId}}" },
+  },
+  completion: {
+    mode: "poll",                       // 或 "sync"
+    remoteId: "$.id",
+    status: { path: "$.state", map: { queued: "running", running: "running", done: "succeeded", error: "failed" } },
+    result: "$.output", error: "$.message", progress: "$.progress",
+  },
+  policy: { idempotent: false, deadlineMs: 600_000, concurrency: 4 },
+});
+
+const ex = await createExecutor(
+  { store: new SqliteStore("./tasks.db"), secrets: envSecrets() },
+  [gen],
+);
+
+const { taskId } = await ex.submit("image.generate", { prompt: "a cat", tier: "best" });
+const task = await ex.wait(taskId, { timeoutMs: 30_000 }); // 或自己轮询 ex.get(taskId)
+```
+
+## 状态
+
+`pending → running → succeeded | failed | unknown | cancelled`
+
+`unknown` = 提交请求可能已被上游接受但结果不明。**绝不自动重发**（生成类接口通常收费）。
+
+## 已定的行为
+
+| 主题 | 规则 |
+|---|---|
+| taskId | 纯 UUID v7（无前后缀，按时间有序）；`idempotencyKeyHeader` 可把它作为幂等键发给上游 |
+| 默认值 | 调用方 > 部署层 `defaults` > `intentMap` > Schema `default`；只补 `undefined`，显式 `null` 不补；任务里存补全后的入参 |
+| 校验 | Ajv，不做类型转换；**未声明 additionalProperties 的对象一律拒绝未知字段**（`allOf`/`$ref` 同层需自行声明）；失败也返回 taskId（`failed/VALIDATION`） |
+| 重试 | 只在“确定没发出去”（连接被拒/DNS）或 429 时重试；`idempotent: true` 才重试超时/5xx；其余结果不明→`unknown` |
+| `rejectOn5xx` | 上游保证 5xx=未接单时设为 true，非幂等接口也可重试 5xx |
+| 轮询 | 请求失败退避重试，连续失败超 `maxPollFailures` 才终止；未映射的远端状态 → `failed/RESULT_INVALID`（不会无限轮询） |
+| 取消 | 有 `http.cancel` 就调用，`remoteCancelled` 记录远端是否确认；pending 直接取消 |
+| 崩溃恢复 | 发请求前写 `submitting` 标记。重启：`running`→恢复轮询；`submitting`→幂等则同 taskId 重发，否则 `unknown`；`pending`→正常执行 |
+| 配置 | `{{config.X}}`：声明在能力里，注册时校验；URL 插值里原样插入；每次请求时读取、不进快照 |
+| 密钥 | 经 `SecretProvider` 取用，不落库；`debug` 快照与 `result` 里出现的密钥明文会被打码为 `***` |
+| 版本 | 任务保存提交时的能力快照；同 id 同版本不同内容的重复注册会被拒绝 |
+| 并发 | 全局 `maxConcurrency`（默认 32）+ 每能力 `policy.concurrency` |
+| 保留 | 终态任务默认保留 30 天 |
+
+## 模板与静态检查
+
+模板是一门**只有“引用”的微语言**：`{{input.x}}`（整串保留类型）、`"a-{{input.x}}"`（插值，URL 内自动编码）、
+`{{input.x?}}`（可选，缺失则省略该键）、`{{secret.NAME}}`、`{{config.NAME}}`（部署期配置，如 base URL）、`{{taskId}}`、`{{remoteId}}`（仅 poll/cancel）。
+条件、循环、过滤器、表达式一律拒绝；`{{= … }}` 预留给将来的声明式表达式层。完整规范见 [docs/TEMPLATE.md](docs/TEMPLATE.md)。
+
+`register()` 会在注册时做静态检查，一次列出所有问题并给出精确位置：
+语法错误、引用了入参里没声明的字段、`{{remoteId}}` 用在提交请求里、非法 URL 前缀、非法提取路径、`intentMap` 不自洽
+都会**拒绝注册**；“可选字段没写 `?`”“声明了但没用到的入参”只给**警告**。
+返回值 `{ warnings, inputRefs, secrets, config }` 可用来检查 `SecretProvider` 与部署配置是否齐全。
+
+**部署期配置**：能力用 `config: { BASE_URL: { default, pattern, … } }` 声明，用 `{{config.BASE_URL}}` 引用；
+`createExecutor({ config, capabilityConfig })`（或 `config: envConfig("MYAPP_")`）按环境提供。优先级 能力专属 > 全局 > 默认值；
+缺失/类型/格式问题在**注册时**就拒绝；每次发请求时读取、不进任务快照。详见 [docs/TEMPLATE.md](docs/TEMPLATE.md)。
+
+响应字段提取只支持确定性路径子集（`$`、`.key`、`['key']`、`[0]`），不支持通配、递归、过滤。
+
+## 素材钩子（可选）
+
+`ExecutorOptions.artifacts`：`resolveInput`（提交前解析素材引用，不改写落库入参）、
+`materializeOutput`（提取结果后、校验 output 前归档）。Schema 里可用 `format: "artifact"` 标记素材字段。
+
+## v1 边界
+
+- 仅 HTTP driver，完成方式仅 `sync` / `poll`（webhook 留到 v2）。
+- 没有代码钩子：需要逻辑的厂商暂不支持（计划用 `{{= … }}` 声明式表达式层，而不是代码）。
+- 单进程：文件库用 `<db>.lock` 防止并发打开；多进程共享需自行实现 `Store` 并加租约。
+- `unknown` 任务暂无“人工对账”接口。
+- `better-sqlite3` 是原生模块，打包进插件时需要带上对应平台的二进制。
+
+## 场景（Scenarios）
+
+一个能力常有几种用法（例如 5-pro：文生图 / 图层拆分 / 图生透明），各自的必填、可选、禁用字段不同。
+SDK 不用 `allOf / if / then`，而是让每种用法拥有自己的**扁平 Schema**：没声明的字段就不允许，`fixed` 字段由 SDK 自动合入，
+调用写成 `image.seedream-5-pro#layers`。定义仍是纯数据，报错能指出“这个字段在哪个场景可用”，
+`describe()` / `listCapabilities()` 直接给出可作为 LLM 工具参数的扁平 Schema。
+算术类约束用内置检查 `pixelArea`；极少数复杂逻辑可用代码钩子（最后手段，不可移植、必须附文字说明）。
+详见 [docs/SCENARIOS.md](docs/SCENARIOS.md)。
+
+## 能力 Schema
+
+`capabilities/` 下是真实能力的 Schema 与验证记录，可作为写新能力的参照：
+`seedream-5-pro.ts`（✅ 真实调用验证：文生图、图生图、图层拆分、RGBA）。
+说明与网关实测规则见 [capabilities/README.md](capabilities/README.md)。
+
+## 开发
+
+```
+npm test        # 252 个用例，使用本地 mock 厂商（test/mock-vendor.ts）
+npm run build
+```
+
+## 安全须知
+
+- **永远不要把密钥写进 Schema、测试或配置文件。** 密钥只通过 `SecretProvider`（如 `envSecrets()`）在发请求时取用，不会落库，响应与日志里出现的密钥明文也会被打码。
+- `scripts/live-*.ts` 会真实调用并产生费用，密钥通过环境变量传入：`CINDY_LLM_API_KEY=... npm run live:seedream-pro`。
+- 仓库里的 `capabilities/*.ts` 是示例/测试 Schema，默认 `BASE_URL` 指向作者测试用的网关，请用 `config` 覆盖成你自己的地址。
+
+## 许可证
+
+[MIT](LICENSE) © maoxinxin-xd

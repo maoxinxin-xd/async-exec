@@ -4,7 +4,7 @@ import {
   CapabilityError, Executor, SqliteStore, createExecutor, envConfig, parseTemplateString, TemplateSyntaxError,
   type CapabilityDef, type ExecutorOptions,
 } from "../src/index.js";
-import { seedream55, DEFAULT_BASE_URL, IMAGES_PATH } from "../capabilities/seedream-5-5.js";
+import { seedream5Pro, DEFAULT_BASE_URL, IMAGES_PATH } from "../capabilities/seedream-5-pro.js";
 
 const sent: Array<{ url: string; body: any; headers: any }> = [];
 const fakeFetch: typeof fetch = async (url, init) => {
@@ -217,11 +217,11 @@ describe("config：运行时与快照", () => {
   });
 });
 
-describe("config：seedream-5-5 的 BASE_URL", () => {
+describe("config：seedream-5-pro 的 BASE_URL", () => {
   const withSeedream = async (opts: Partial<ExecutorOptions>) => {
-    const ex = await createExecutor({ store: new SqliteStore(":memory:"), fetch: fakeFetch, secrets: () => "fake-key-for-tests-0001", ...opts }, [seedream55]);
+    const ex = await createExecutor({ store: new SqliteStore(":memory:"), fetch: fakeFetch, secrets: () => "fake-key-for-tests-0001", ...opts }, [seedream5Pro]);
     live.push(ex);
-    const { taskId } = await ex.submit("image.seedream-5-5#generate", { prompt: "x" });
+    const { taskId } = await ex.submit("image.seedream-5-pro#generate", { prompt: "x" });
     return (await ex.wait(taskId, { timeoutMs: 3000 }))!;
   };
   it("缺省指向 Cindy 网关", async () => {
@@ -237,7 +237,7 @@ describe("config：seedream-5-5 的 BASE_URL", () => {
   });
   it("格式不对在注册时就拒绝：结尾斜杠、查询串、非 http、含空白", () => {
     for (const bad of ["https://h.example.com/", "https://h.example.com?x=1", "ftp://h.example.com", "h.example.com", "https://h .example.com", ""]) {
-      const msg = errOf(() => mkExec({ config: { BASE_URL: bad } }).register(seedream55));
+      const msg = errOf(() => mkExec({ config: { BASE_URL: bad } }).register(seedream5Pro));
       assert.match(msg, /BASE_URL/, `should reject ${JSON.stringify(bad)}`);
     }
   });

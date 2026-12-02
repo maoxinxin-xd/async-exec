@@ -111,13 +111,13 @@ SDK 不用 `allOf / if / then`，而是让每种用法拥有自己的**扁平 Sc
 ## 能力 Schema
 
 `capabilities/` 下是真实能力的 Schema 与验证记录，可作为写新能力的参照：
-`seedream-5-pro.ts`（✅ 真实调用验证：文生图、图生图、图层拆分、RGBA）、`seedream-5-5.ts`（搁置，等网关登记）。
+`seedream-5-pro.ts`（✅ 真实调用验证：文生图、图生图、图层拆分、RGBA）。
 说明与网关实测规则见 [capabilities/README.md](capabilities/README.md)。
 
 ## 开发
 
 ```
-npm test        # 252 个用例，使用本地 mock 厂商（test/mock-vendor.ts）
+npm test        # 220 个用例，使用本地 mock 厂商（test/mock-vendor.ts）
 npm run build
 ```
 

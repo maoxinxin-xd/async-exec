@@ -33,7 +33,6 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
-    "live:seedream": "tsx scripts/live-seedream.ts",
     "live:seedream-pro": "tsx scripts/live-seedream-pro.ts"
   },
   "dependencies": {

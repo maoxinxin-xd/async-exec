@@ -5,9 +5,8 @@
 | 文件 | 能力 | 状态 |
 |---|---|---|
 | `seedream-5-pro.ts` | `image.seedream-5-pro` | ✅ 已用真实调用验证 |
-| `seedream-5-5.ts` | `image.seedream-5-5`（同样三个场景） | ⏸ 搁置：网关原生通道尚未登记该模型 |
 
-两个能力共用同一套配置与密钥：`config.BASE_URL`（默认 `https://llm-api.cindy.com.cn`）、`secret.CINDY_LLM_API_KEY`。
+能力使用的配置与密钥：`config.BASE_URL`（默认 `https://llm-api.cindy.com.cn`）、`secret.CINDY_LLM_API_KEY`。
 
 ---
 
@@ -89,16 +88,6 @@ rgba 里 `output_format` 只剩 `png`。算术约束用内置检查：generate /
 - **图层拆分偶发失败**：同样类型的图，一次成功、一次 `400 the image content could not be processed for layer decomposition`（`accepted=false`，不计费）。SDK 按 `failed/UPSTREAM_REJECTED` 处理，调用方换图或重试。
 - **耗时差异大**：文生图 ~13s，图生图/RGBA ~60s，图层拆分 ~35s。
 - 图层的 `size` 不等于底图尺寸，坐标以 `bounding_box.absolute`（底图坐标系，像素）为准；`normalized` 在 [0,1000]。
-
----
-
-## seedream-5-5.ts — Seedream 5.5（搁置）
-
-按官方 5.5 文档建模（含 `layer_decomposition_options`、富文本 OCR、原生 RGBA、`auto` 透明度等 5.5 独有项），离线测试齐全（`test/seedream.test.ts`），
-**但真实调用被网关拒绝**：原生透传线只认已登记的网关模型 ID，同一把密钥 `seedream-5-pro` / `-lite` 通过，
-`bytedance-seed/seedream-5-5` 返回 `400 {"detail":"This key requires a model or a model-bound resource before inference"}`
-（`/v1/models` 里有它，OpenAI 兼容层可文生图，但带图输入被拒、不能做图层拆分）。
-待网关登记后运行 `CINDY_LLM_API_KEY=… npm run live:seedream` 验证。
 
 ---
 
