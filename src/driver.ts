@@ -94,7 +94,7 @@ export const taskError = (
 ): TaskError => ({ code, message, retryable: false, acceptedByUpstream, nextAction: defaultNextAction(code), ...extra });
 
 /**
- * 按 HTTP 语义给“提交得到了非 2xx 回复”归类。网关类 driver（http、cindy-media）共用这一套，
+ * 按 HTTP 语义给“提交得到了非 2xx 回复”归类。网关类 driver（http，以及转发 HTTP 状态的第三方 driver）共用这一套，
  * 保证同一个上游错误不管走哪条通道，得到的错误码与重试决定都一样。
  *   429 → RATE_LIMIT，可重试（未接单）
  *   401/403 → AUTH；其他 4xx → UPSTREAM_REJECTED（未接单、不重试）

@@ -1,0 +1,28 @@
+{
+  "$schema": "https://raw.githubusercontent.com/maoxinxin-xd/async-exec/main/schema/capability.schema.json",
+  "schemaVersion": 1,
+  "id": "text.echo",
+  "version": "1",
+  "status": "experimental",
+  "description": "测试用样例：经第三方 driver x-echo 执行，把渲染后的 submit 原样作为结果返回。",
+  "input": {
+    "type": "object",
+    "required": ["text"],
+    "properties": {
+      "text": { "type": "string", "minLength": 1, "maxLength": 200, "description": "原文。" },
+      "lang": { "type": "string", "enum": ["zh", "en"], "default": "zh", "description": "语言。" },
+      "tags": { "type": "array", "items": { "type": "string", "minLength": 1 }, "maxItems": 3, "description": "标签。" }
+    }
+  },
+  "scenarios": {
+    "plain": { "summary": "原样回显。", "input": {}, "example": { "text": "你好" } },
+    "upper": { "summary": "要求大写（固定 mode=upper）。", "fixed": { "mode": "upper" }, "input": {}, "example": { "text": "hello", "lang": "en" } }
+  },
+  "output": { "type": "object", "required": ["text"] },
+  "execution": {
+    "driver": "x-echo",
+    "submit": { "text": "{{input.text}}", "lang": "{{input.lang}}", "tags": "{{input.tags?}}", "mode": "{{input.mode?}}" }
+  },
+  "completion": { "mode": "sync", "result": "$.echo" },
+  "policy": { "idempotent": true }
+}

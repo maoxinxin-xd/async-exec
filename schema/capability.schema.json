@@ -128,15 +128,12 @@
     },
     "execution": {
       "type": "object",
-      "description": "How the capability is executed. driver defaults to \"http\". Official drivers: http, cindy-media. Third-party drivers must be named x-… and validate their own fields.",
+      "description": "How the capability is executed. driver defaults to \"http\" (the only built-in driver). Other drivers come from separate packages, must be named x-… and validate their own fields.",
       "properties": {
         "driver": {
           "anyOf": [
             {
-              "enum": [
-                "http",
-                "cindy-media"
-              ]
+              "const": "http"
             },
             {
               "type": "string",
@@ -170,21 +167,6 @@
           },
           "then": {
             "$ref": "#/definitions/httpExecution"
-          }
-        },
-        {
-          "if": {
-            "required": [
-              "driver"
-            ],
-            "properties": {
-              "driver": {
-                "const": "cindy-media"
-              }
-            }
-          },
-          "then": {
-            "$ref": "#/definitions/cindyMediaExecution"
           }
         }
       ]
@@ -238,46 +220,6 @@
         },
         "cancel": {
           "$ref": "#/definitions/httpRequest"
-        }
-      }
-    },
-    "cindyMediaExecution": {
-      "type": "object",
-      "required": [
-        "driver",
-        "submit"
-      ],
-      "additionalProperties": false,
-      "description": "Cindy plugin host media_request. Synchronous operations only for now.",
-      "properties": {
-        "driver": {
-          "const": "cindy-media"
-        },
-        "submit": {
-          "type": "object",
-          "required": [
-            "operation",
-            "model"
-          ],
-          "additionalProperties": false,
-          "properties": {
-            "operation": {
-              "enum": [
-                "image.generate",
-                "audio.speech"
-              ]
-            },
-            "model": {
-              "type": "string",
-              "minLength": 1
-            },
-            "body": {
-              "type": [
-                "object",
-                "string"
-              ]
-            }
-          }
         }
       }
     },

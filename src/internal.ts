@@ -9,7 +9,6 @@ export { parseAddress, addressOf, project, runChecks } from "./scenario.js";
 export { renderMetaSchemaJson } from "./docs.js";
 export { matchErrorRule, annotate, defaultNextAction, normalizeRules } from "./catalog.js";
 export { execOf } from "./execution.js";
-export { decodeHostReply, classifyHostError } from "./drivers/cindy-media.js";
 export { builtinDrivers, builtinRegistry } from "./drivers/index.js";
 export { schemaKey, AJV_OPTIONS } from "./validation.js";
 export { schemasFor } from "./standalone.js";

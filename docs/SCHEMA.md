@@ -29,18 +29,18 @@
 
 ```
 capabilities/
-  image.seedream-5-pro/
+  report.export/
     capability.ts          # 写作辅助（TS，可复用常量；默认导出定义）。可选
     capability.json        # 权威定义（纯数据）——由 capability.ts 生成，或直接手写
     CAPABILITY.md          # 由定义生成的说明文档（场景、字段、规则、错误目录、验证状态）
     README.md              # 手写的叙述：背景、已知的坑
     fixtures/              # 真实响应固件（已脱敏），既是测试数据也是规则的证据
-schema/
-  capability.schema.json   # 元 Schema，由 src/meta-schema.ts 生成
 ```
 
-- `npm run capabilities:build`：从 `capability.ts` 生成 `capability.json`、`CAPABILITY.md`，以及元 Schema。
-- `npm run capabilities:check`：只检查，有漂移就退出 1。测试里有同样的检查，所以**改了 TS 没重新生成，测试会红**。
+- `async-exec build [目录]`：从 `capability.ts` 生成 `capability.json`，并为每个能力生成 `CAPABILITY.md`。
+- `async-exec build --check`：只检查，有漂移就退出 1。放进 CI 或测试，**改了 TS 没重新生成就会红**。
+- 元 Schema（`schema/capability.schema.json`）随 SDK 发布，由本仓库的 `npm run schema:build` 从 `src/meta-schema.ts` 生成。
+- 能力目录是使用方自己的仓库：SDK 不内置任何领域的能力。现成的例子见 [aigc-capabilities](https://github.com/maoxinxin-xd/aigc-capabilities)（AIGC 各家直连）。
 - 直接手写 `capability.json` / `.yaml` 也完全可以（不需要 TS）：`registerFile(executor, path)` / `registerDir(executor, "capabilities")`（Node 入口）。
 - 代码钩子**只能**在 TS 里：JSON/YAML 里出现 `hooks` 会被加载器直接拒绝。
 
@@ -63,7 +63,7 @@ schema/
 | `rules` | | 文字规则，带范围、谁保证、验证日期、证据（见下） |
 | `errors` | | 错误目录（见下） |
 | `verified` | | 验证状态与证据（见下） |
-| `execution` | ✅* | 执行方式：`driver`（`http` / `cindy-media` / 第三方 `x-*`）+ 该 driver 的键，见下 |
+| `execution` | ✅* | 执行方式：`driver`（内置 `http`，或独立包提供的 `x-*`）+ 该 driver 的键，见下 |
 | `http` | ✅* | `execution`（driver 为 http）的简写；与 `execution` **二选一** |
 | `completion` | ✅ | `sync` / `poll`，路径提取与结果映射（见下） |
 | `output` | | 任务结果的 JSON Schema（校验的是整形之后的结果） |
@@ -85,7 +85,7 @@ schema/
     "fields": ["size"],                 // 涉及的入参字段——必须是真实存在的字段
     "enforcedBy": "sdk",                // sdk | gateway | upstream | none
     "verified": "2026-12-01",
-    "evidence": ["test/seedream-pro.test.ts"]
+    "evidence": ["test/report-export.test.ts"]
   }
 ]
 ```
@@ -156,12 +156,12 @@ SDK 不定义"计费"。你想标注什么就写什么，SDK 原样保留、不�
 
 ## 执行方式 `execution` 与 `driver`
 
-`execution.driver` 决定这份能力**怎么执行**；其余键由该 driver 自己定义和校验。SDK 内置两个官方 driver：
+`execution.driver` 决定这份能力**怎么执行**；其余键由该 driver 自己定义和校验。SDK **只内置 `http`**：
 
 | driver | 用途 | 完成方式 | 定义里的键 |
 |---|---|---|---|
 | `http`（缺省） | 直接发 HTTP 请求 | sync / poll | `submit` / `poll` / `cancel` 请求模板 |
-| `cindy-media` | 在 Cindy 插件里经宿主的媒体直调（`media_request`） | sync | `submit: { operation, model, body }` |
+| `x-…` | 其他执行方式（宿主通道、gRPC、CLI、MCP…），由**独立的包**提供 | 由 driver 决定 | 由 driver 定义 |
 
 ```jsonc
 "execution": {
@@ -170,25 +170,13 @@ SDK 不定义"计费"。你想标注什么就写什么，SDK 原样保留、不�
   "poll":   { … },               // 仅轮询模式
   "cancel": { … }                // 可选
 }
-
-"execution": {
-  "driver": "cindy-media",
-  "submit": { "operation": "image.generate", "model": "bytedance-seed/seedream-5-pro", "body": "{{input}}" }
-}
 ```
 
 `http` 是 `execution`（driver 为 http）的简写，两者行为完全一致，二选一：新能力推荐写 `execution`。
 报错里的位置跟着作者写的键走（`execution.submit.url` 或 `http.submit.url`）。
 
-**cindy-media**：网关地址、凭证与计费都由 Cindy 宿主管理，所以这类能力通常**没有** `config` 和 `secrets`；`model` 写在定义里、由宿主注入，
-不进请求体。插件清单需声明 `"cindy": { "models": ["media_request"] }` 并经用户安装审批，否则任务以 `CONFIG` 失败。
-宿主的回复分两类：`ok:true` 带上游的 `status` 与响应体（按与 http 相同的规则分类）；`ok:false` 带宿主错误码——
-权限/未声明 → `CONFIG`，账号/额度 → `AUTH`，限流 → `RATE_LIMIT`（自动退避重试），超时/结果不明 → `unknown`（不重发），
-原始错误码保留在 `error.details.hostErrorCode`，错误目录可用 `regex` 匹配 `"<错误码>: <信息>"`。
-目前只支持 sync；`operation` 限 `image.generate` / `audio.speech`。
-
-**同源也写两份**：即使两种执行方式背后是同一个模型（如直连方舟的 `image.seedream-5-pro` 与经 Cindy 宿主的 `image.seedream-5-pro.cindy-media`），
-契约也各自独立维护——字段白名单、规则证据、错误目录都以那条通道自己的文档和实测为准，不共用定义。
+**同源也写两份**：同一个上游经两种执行方式调用（如直连 HTTP 与经某个宿主通道），契约也各自独立维护——
+字段白名单、规则证据、错误目录都以那条通道自己的文档和实测为准，不共用定义。
 
 ### 接入新的执行方式：`Driver` 接口
 
@@ -207,10 +195,18 @@ createExecutor({ store, drivers: [myDriver] }, caps);
 ```
 
 driver 只负责“发出去、拿回来、归类”：任务状态机、重试与幂等、`unknown` 不重发、结果提取与校验、错误目录注释都仍由 SDK 统一处理。
-`ctx` 里有渲染好模板所需的 `template()`、`signal`、`timeoutMs`、`redact()`；网关类 driver 可直接复用 `classifySubmitStatus` /
-`classifyPollStatus` 得到和 http 一致的状态码分类。同名可替换内置 driver（例如注入测试用的 `send`）；未注册的 driver 名在注册能力时报错并列出可用项。
+`ctx` 里有模板上下文 `template`（用公开的 `renderTemplate(value, ctx.template)` 渲染，语义与 http 完全一致）、`signal`、`timeoutMs`、`redact()`；网关类 driver 可直接复用 `classifySubmitStatus` /
+`classifyPollStatus` 得到和 http 一致的状态码分类。同名可替换内置 driver（例如测试注入）；未注册的 driver 名在注册能力时报错并列出可用项。
 
-### 在受限沙箱里运行（如 Cindy 插件）
+**把 driver 做成独立的包**（约定）：
+
+- 包名随意，driver 名以 `x-` 开头；只依赖 `@miragari/async-exec` 的公开 API（`Driver` 类型、`renderTemplate`、`classifySubmitStatus` 等），把它声明为 peerDependency。
+- **默认导出一个无参工厂**（返回 `Driver`），这样命令行可以直接加载它：
+  `async-exec validate capabilities --driver <包名或文件>`（`dry-run` / `describe` / `build` 同样支持 `--driver`，可重复）。
+  `dry-run` 不调用第三方 driver 的 `submit`，只显示渲染后的 `execution.submit`。
+- 例子：[async-exec-cindy](https://github.com/maoxinxin-xd/async-exec-cindy)（`x-cindy-media`：在 Cindy 插件里经宿主的媒体通道调用模型）。
+
+### 在受限沙箱里运行（浏览器、插件宿主、禁止 eval 的环境）
 
 `@miragari/async-exec/core` 是不依赖 Node 的可移植入口（`npm run check:portable` 会以浏览器平台打包验证）：没有 SQLite 与文件加载，
 用 `MemoryStore` 存任务。沙箱若禁止 `eval`（CSP 无 `unsafe-eval`），Ajv 无法运行时编译，改用构建期预编译的校验器：
@@ -225,7 +221,7 @@ setValidatorEngine(precompiledEngine(validators));
 ```
 
 预编译与运行时用同一套 Ajv 选项，校验结果和报错完全一致（有测试保证）；能力定义变了要重新生成，缺项时会明确报错。
-完整实现见插件应用 [`apps/cindy-plugin/`](../apps/cindy-plugin/)。
+完整实现见 [async-exec-cindy](https://github.com/maoxinxin-xd/async-exec-cindy) 里的 Cindy 插件应用。
 
 ## 密钥 `secrets`
 

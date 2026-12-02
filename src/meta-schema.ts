@@ -59,11 +59,10 @@ export const capabilityMetaSchema = {
     secrets: { type: "object", propertyNames: { pattern: "^[A-Za-z_][A-Za-z0-9_]*$" }, additionalProperties: { $ref: "#/definitions/secretDecl" } },
     execution: {
       type: "object",
-      description: "How the capability is executed. driver defaults to \"http\". Official drivers: http, cindy-media. Third-party drivers must be named x-… and validate their own fields.",
-      properties: { driver: { anyOf: [{ enum: ["http", "cindy-media"] }, { type: "string", pattern: "^x-[a-z0-9][a-z0-9-]{0,61}$" }] } },
+      description: "How the capability is executed. driver defaults to \"http\" (the only built-in driver). Other drivers come from separate packages, must be named x-… and validate their own fields.",
+      properties: { driver: { anyOf: [{ const: "http" }, { type: "string", pattern: "^x-[a-z0-9][a-z0-9-]{0,61}$" }] } },
       allOf: [
         { if: { anyOf: [{ not: { required: ["driver"] } }, { required: ["driver"], properties: { driver: { const: "http" } } }] }, then: { $ref: "#/definitions/httpExecution" } },
-        { if: { required: ["driver"], properties: { driver: { const: "cindy-media" } } }, then: { $ref: "#/definitions/cindyMediaExecution" } },
       ],
     },
     http: {
@@ -83,21 +82,6 @@ export const capabilityMetaSchema = {
       required: ["submit"],
       additionalProperties: false,
       properties: { driver: { const: "http" }, submit: { $ref: "#/definitions/httpRequest" }, poll: { $ref: "#/definitions/poll" }, cancel: { $ref: "#/definitions/httpRequest" } },
-    },
-    cindyMediaExecution: {
-      type: "object",
-      required: ["driver", "submit"],
-      additionalProperties: false,
-      description: "Cindy plugin host media_request. Synchronous operations only for now.",
-      properties: {
-        driver: { const: "cindy-media" },
-        submit: {
-          type: "object",
-          required: ["operation", "model"],
-          additionalProperties: false,
-          properties: { operation: { enum: ["image.generate", "audio.speech"] }, model: str, body: { type: ["object", "string"] } },
-        },
-      },
     },
     httpRequest: { type: "object", required: ["method", "url"], additionalProperties: false, properties: httpRequestProps },
     poll: {

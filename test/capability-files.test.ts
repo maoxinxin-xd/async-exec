@@ -8,6 +8,7 @@ import { describe, it } from "node:test";
 import { CapabilityError, Executor, MemoryStore, capabilityMetaSchema, checkEvidence, exportCapability, loadCapability, loadCapabilityDir, parseCapability, registerDir, registerFile, renderCapabilityMarkdown, validateMeta, type CapabilityDef } from "../src/index.js";
 import { renderMetaSchemaJson } from "../src/internal.js";
 import { SqliteStore } from "../src/sqlite.js";
+import echoDriver from "./fixtures/x-echo-driver.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const base = (over: Record<string, unknown> = {}): CapabilityDef =>
@@ -201,40 +202,20 @@ describe("证据检查", () => {
   });
 });
 
-describe("仓库里的能力：与生成物一致、证据真实、JSON 可直接用（漂移检查）", () => {
-  // 只有包含 capability.ts 的目录才是能力；capabilities/_shared 之类放的是共享代码
-  const dirs = readdirSync(join(ROOT, "capabilities")).filter(
-    (n) => statSync(join(ROOT, "capabilities", n)).isDirectory() && existsSync(join(ROOT, "capabilities", n, "capability.ts")),
-  );
-  it("至少有一个能力目录", () => assert.ok(dirs.length >= 1));
-  it("schema/capability.schema.json 与元 Schema 一致", () => {
+describe("生成物与样例能力", () => {
+  it("schema/capability.schema.json 与元 Schema 一致（改了 src/meta-schema.ts 要跑 npm run schema:build）", () => {
     assert.equal(readFileSync(join(ROOT, "schema", "capability.schema.json"), "utf8"), renderMetaSchemaJson());
   });
-  for (const name of dirs) {
-    describe(name, () => {
-      const load = async () => (await import(pathToFileURL(join(ROOT, "capabilities", name, "capability.ts")).href)).default as CapabilityDef;
-      it("capability.json 是 capability.ts 的规范化导出，没有漂移（改了 TS 要跑 npm run capabilities:build）", async () => {
-        assert.equal(readFileSync(join(ROOT, "capabilities", name, "capability.json"), "utf8"), exportCapability(await load()).json);
-      });
-      it("CAPABILITY.md 与定义一致", async () => {
-        assert.equal(readFileSync(join(ROOT, "capabilities", name, "CAPABILITY.md"), "utf8"), renderCapabilityMarkdown(await load()));
-      });
-      it("capability.json 直接加载即与 TS 定义等价，注册零警告，且可移植", async () => {
-        const fromJson = loadCapability(join(ROOT, "capabilities", name, "capability.json"));
-        assert.deepEqual(fromJson, JSON.parse(JSON.stringify(await load(), (k, v) => (k === "hooks" ? undefined : v))));
-        const r = new Executor({ store: new SqliteStore(":memory:") }).register(fromJson);
-        assert.deepEqual(r.warnings, []);
-        assert.equal(r.portable, true);
-      });
-      it("capability.json 能被生成出来的元 Schema 独立校验（外部契约）", () => {
-        const ajv = new Ajv({ allErrors: true, strict: false });
-        const validate = ajv.compile(JSON.parse(readFileSync(join(ROOT, "schema", "capability.schema.json"), "utf8")));
-        const data = JSON.parse(readFileSync(join(ROOT, "capabilities", name, "capability.json"), "utf8"));
-        assert.equal(validate(data), true, JSON.stringify(validate.errors?.slice(0, 3)));
-      });
-      it("verified / rules 里的证据都真实存在", async () => {
-        assert.deepEqual(checkEvidence(await load(), ROOT), []);
-      });
+  const fixtures = join(ROOT, "test", "fixtures", "capabilities");
+  for (const name of readdirSync(fixtures).filter((n) => statSync(join(fixtures, n)).isDirectory())) {
+    it(`${name}：能被生成出来的元 Schema 独立校验（外部契约），并可直接注册、零警告`, () => {
+      const ajv = new Ajv({ allErrors: true, strict: false });
+      const validate = ajv.compile(JSON.parse(readFileSync(join(ROOT, "schema", "capability.schema.json"), "utf8")));
+      const data = JSON.parse(readFileSync(join(fixtures, name, "capability.json"), "utf8"));
+      assert.equal(validate(data), true, JSON.stringify(validate.errors?.slice(0, 3)));
+      const r = new Executor({ store: new MemoryStore(), drivers: [echoDriver()] }).register(loadCapability(join(fixtures, name, "capability.json")));
+      assert.deepEqual(r.warnings, []);
+      assert.equal(r.portable, true);
     });
   }
 });

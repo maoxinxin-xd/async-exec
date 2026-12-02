@@ -64,7 +64,7 @@ export interface ExecutorOptions {
   capabilityConfig?: Record<string, Record<string, ConfigValue>>;
   artifacts?: ArtifactHooks;
   /**
-   * 额外的执行方式（driver）。内置有 http；同名会替换内置实现（例如测试时注入假的 cindy-media 通道）。
+   * 额外的执行方式（driver）。内置只有 http；其他 driver 必须以 x- 命名；与内置同名会替换内置实现（例如测试注入）。
    * 能力定义里 `execution.driver` 指名使用哪一个。
    */
   drivers?: Driver[];

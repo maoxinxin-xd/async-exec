@@ -160,7 +160,7 @@ describe("execution：权威写法，http 是它的简写", () => {
     assert.match(errOf(() => reg({ ...asExecution(cap()), http: cap().http })), /use either "execution" or its shorthand "http", not both/);
     const { http: _h, ...none } = cap();
     assert.match(errOf(() => reg(none as CapabilityDef)), /"execution" is required \(or its shorthand "http"\)/);
-    assert.match(errOf(() => reg({ ...asExecution(cap()), execution: { driver: "cli", submit: cap().http!.submit } as any })), /execution\.driver "cli" is not supported \(available: http, cindy-media\)/);
+    assert.match(errOf(() => reg({ ...asExecution(cap()), execution: { driver: "cli", submit: cap().http!.submit } as any })), /execution\.driver "cli" is not supported \(available: http\)/);
   });
   it("报错里的位置跟着作者写的键走：execution.… 或 http.…", () => {
     const badUrl = (d: CapabilityDef) => errOf(() => reg(d));

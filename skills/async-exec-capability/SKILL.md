@@ -23,9 +23,9 @@ SDK 负责执行、校验、重试、对账这些边界；**结果要什么字�
 
 1. **先定身份**（[scenarios.md](references/scenarios.md)）
    - 不同模型 / 模型版本 → 不同的能力 id（`image.seedream-4-5`、`image.seedream-5-pro`）
-   - 同一模型换了执行通道（直连网关 / 经 Cindy 宿主）→ 也是不同的能力 id，定义各自独立维护
+   - 同一模型换了执行通道（直连 HTTP / 经某个宿主通道的 `x-` driver）→ 也是不同的能力 id，定义各自独立维护
    - 同一模型的不同用法，只有字段规则不同时才拆成场景
-2. **新建**：`npx async-exec new <id>`（异步接口加 `--mode poll`；Cindy 插件里用 `--driver cindy-media`；想用 TS 写加 `--ts`）
+2. **新建**：`npx async-exec new <id>`（异步接口加 `--mode poll`；想用 TS 写加 `--ts`）。模板是 http 的；用第三方 driver（`x-…`，独立的包）时按该包的文档改写 `execution`，之后的 validate / dry-run / describe / build 都加 `--driver <包名>`
 3. **按上游文档填写**：`input`、`execution`、`completion`、`policy`、`secrets` / `config`。每个字段的含义和取值见 [fields.md](references/fields.md)
 4. **判断要不要拆场景**：能不能不写 `if/then`、用一份扁平 Schema 把规则说完整？能 → 不拆；不能 → 拆（[scenarios.md](references/scenarios.md)）
 5. **校验**：`npx async-exec validate <目录>`，把 ✗ 全部修掉；⚠ 警告逐条确认；“建议”尽量补齐
@@ -46,9 +46,9 @@ SDK 负责执行、校验、重试、对账这些边界；**结果要什么字�
 
 | 命令 | 作用 |
 |---|---|
-| `npx async-exec new <id> [--mode poll] [--driver cindy-media] [--ts]` | 新建能力目录（定义 + `fixtures/`），模板本身能通过校验 |
-| `npx async-exec validate [路径…] [--config NAME=value] [--json]` | 校验：元 Schema、拼写、模板、提取路径、场景、规则、错误目录、示例、证据路径 |
-| `npx async-exec dry-run <路径> [--scenario s] [--input JSON\|@文件]` | 显示补全后的入参和将要发出的请求，不发送；密钥显示为 `<secret:名称>` |
+| `npx async-exec new <id> [--mode poll] [--ts]` | 新建能力目录（定义 + `fixtures/`），模板本身能通过校验 |
+| `npx async-exec validate [路径…] [--config NAME=value] [--driver 包] [--json]` | 校验：元 Schema、拼写、模板、提取路径、场景、规则、错误目录、示例、证据路径 |
+| `npx async-exec dry-run <路径> [--scenario s] [--input JSON\|@文件] [--driver 包]` | 显示补全后的入参和将要发出的请求，不发送；密钥显示为 `<secret:名称>` |
 | `npx async-exec describe <路径> [--scenario s]` | 输出说明卡：Agent 实际看到的扁平 Schema、示例、规则、错误目录 |
 | `npx async-exec build [目录] [--check]` | 生成 `CAPABILITY.md`（TS 定义同时生成 `capability.json`）；`--check` 只检查是否过期 |
 
@@ -72,6 +72,7 @@ TS 定义（`capability.ts`）需要能执行 TypeScript 的 Node；不行时用
 | `scenarios.<场景>.example is invalid` | 示例没通过该场景的校验。示例会教给 Agent，必须是对的 |
 | `"…" does not exist (relative to …)` | `rules[].evidence` 或 `verified.evidence` 的路径不存在：路径相对项目根目录（`--root`，缺省当前目录），检查是否拼错 |
 | `.fields: "x" is not an input field` | 规则引用的字段改名或删除了（或本来就不在 Schema 里）：改规则，或去掉 `fields`、只保留文字说明 |
+| `execution.driver "x-…" is not supported (available: http)` | 能力用了第三方 driver（独立的包），当前没有加载：命令行加 `--driver <包名>`，代码里用 `createExecutor({ drivers: [...] })` 注册 |
 
 ## 参考
 
@@ -79,4 +80,4 @@ TS 定义（`capability.ts`）需要能执行 TypeScript 的 Node；不行时用
 - [scenarios.md](references/scenarios.md)：什么时候拆场景；模型版本、执行通道、定义修订怎么区分
 - [evidence.md](references/evidence.md)：rules / errors / verified 的写法；如何不花钱地验证上游；固件脱敏
 - [checklist.md](references/checklist.md)：提交前与评审时的检查清单
-- [examples/](examples/)：能直接通过校验的完整示例。`image.example-sync`：同步接口，文生图 / 图生图合在 `generate`，带强度的编辑拆成 `edit`；`video.example-poll`：提交 + 轮询 + 取消，结果映射与错误目录。示例对应的是虚构的 `api.example.com`，所以有意没有 `verified`；真实能力必须有
+- [examples/](examples/)：能直接通过校验的完整示例。`image.example-sync`：同步接口，文生图 / 图生图合在 `generate`，带强度的编辑拆成 `edit`；`video.example-poll`：提交 + 轮询 + 取消，结果映射与错误目录；`report.example-poll`：非 AIGC 的异步导出（表格 / PDF 两个场景、固定值）。示例对应的是虚构的 `api.example.com`，所以有意没有 `verified`；真实能力必须有

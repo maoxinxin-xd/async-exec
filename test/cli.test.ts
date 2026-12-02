@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,9 @@ import { after, describe, it } from "node:test";
 import { runCli, SKILL_NAME } from "../src/cli.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const REPORT = "test/fixtures/capabilities/report.export";
+const ECHO_CAP = "test/fixtures/capabilities/text.echo";
+const ECHO = "./test/fixtures/x-echo-driver.ts";
 const dirs: string[] = [];
 after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
 const tmp = () => {
@@ -24,15 +27,14 @@ async function cli(args: string[], cwd = ROOT) {
 }
 
 describe("cli：new → validate → dry-run → build", () => {
-  it("三种模板一生成就能通过校验", async () => {
+  it("两种模板（sync / poll）一生成就能通过校验", async () => {
     const d = tmp();
     assert.equal((await cli(["new", "demo.sync"], d)).code, 0);
     assert.equal((await cli(["new", "demo.poll", "--mode", "poll"], d)).code, 0);
-    assert.equal((await cli(["new", "demo.cindy", "--driver", "cindy-media"], d)).code, 0);
     assert.ok(existsSync(join(d, "capabilities/demo.sync/fixtures/.gitkeep")));
     const v = await cli(["validate"], d);
     assert.equal(v.code, 0, v.out);
-    assert.match(v.out, /3 个能力全部通过/);
+    assert.match(v.out, /2 个能力全部通过/);
     // 模板里的占位内容会被提醒（警告，不影响退出码）
     assert.match(v.out, /处 TODO 没改.*description/);
   });
@@ -44,7 +46,9 @@ describe("cli：new → validate → dry-run → build", () => {
     const again = await cli(["new", "x.y"], d);
     assert.equal(again.code, 2);
     assert.match(again.err, /已存在/);
-    assert.equal((await cli(["new", "x.z", "--driver", "cindy-media", "--mode", "poll"], d)).code, 2);
+    assert.equal((await cli(["new", "x.z", "--mode", "stream"], d)).code, 2);
+    // new 只生成 http 模板；第三方 driver 的能力参考 driver 包自己的文档
+    assert.equal((await cli(["new", "x.w", "--driver", "./whatever.ts"], d)).code, 2);
   });
 
   it("--ts：build 生成规范化 capability.json 与 CAPABILITY.md；改了源文件后 build --check 报过期", async () => {
@@ -80,7 +84,7 @@ describe("cli：new → validate → dry-run → build", () => {
 
     def.completion = def.completoin;
     delete def.completoin;
-    def.scenarios = { generate: { example: { prompt: "" } } };
+    def.scenarios = { generate: { example: { text: "" } } };
     def.verified = { date: "2026-12-02", evidence: ["capabilities/demo.v/fixtures/missing.json"] };
     writeFileSync(file, JSON.stringify(def));
     v = await cli(["validate", "--json"], d);
@@ -90,10 +94,25 @@ describe("cli：new → validate → dry-run → build", () => {
     assert.ok(r.errors.some((e: string) => /missing\.json" does not exist/.test(e)), r.errors.join("\n"));
   });
 
-  it("validate：仓库里的真实能力与 skill 示例全部通过", async () => {
-    assert.equal((await cli(["validate", "capabilities"])).code, 0);
+  it("validate：样例能力与 skill 示例全部通过（第三方 driver 用 --driver 加载）", async () => {
+    const f = await cli(["validate", "test/fixtures/capabilities", "--driver", ECHO]);
+    assert.equal(f.code, 0, f.out + f.err);
     const v = await cli(["validate", `skills/${SKILL_NAME}/examples`]);
     assert.equal(v.code, 0, v.out);
+  });
+
+  it("validate：用了没加载的第三方 driver → 报错并提示用 --driver 加载；模块不对是用法错误", async () => {
+    const v = await cli(["validate", "test/fixtures/capabilities/text.echo"]);
+    assert.equal(v.code, 1);
+    assert.match(v.out, /driver "x-echo" is not supported/);
+    assert.match(v.out, /--driver/);
+    const nf = await cli(["validate", "test/fixtures/capabilities/text.echo", "--driver", "./no-such-driver.mjs"]);
+    assert.equal(nf.code, 2);
+    assert.match(nf.err, /找不到 driver 模块/);
+    assert.equal((await cli(["validate", "test/fixtures/capabilities/text.echo", "--driver", "@no-such/driver-package"])).code, 2);
+    const notDriver = await cli(["validate", "test/fixtures/capabilities/text.echo", "--driver", "test/helpers.ts"]);
+    assert.equal(notDriver.code, 2, notDriver.err);
+    assert.match(notDriver.err, /不是 Driver/);
   });
 
   it("dry-run：用场景示例，显示补全后的入参与请求；密钥是占位符；不调用全局 fetch", async () => {
@@ -104,47 +123,69 @@ describe("cli：new → validate → dry-run → build", () => {
       throw new Error("network must not be used");
     }) as typeof fetch;
     try {
-      const r = await cli(["dry-run", "capabilities/image.seedream-5-pro", "--scenario", "layers"]);
+      const r = await cli(["dry-run", REPORT, "--scenario", "pdf"]);
       assert.equal(r.code, 0, r.out + r.err);
-      assert.match(r.out, /POST https:\/\/ark\.cn-beijing\.volces\.com\/api\/v3\/images\/generations/);
-      assert.match(r.out, /Authorization: Bearer <secret:ARK_API_KEY>/);
-      assert.match(r.out, /"model": "doubao-seedream-5-0-pro-260628"/);
-      assert.match(r.out, /"layer_decomposition": true/);
+      assert.match(r.out, /POST https:\/\/reports\.example\.com\/api\/exports/);
+      assert.match(r.out, /Authorization: Bearer <secret:REPORT_API_KEY>/);
+      assert.match(r.out, /"format": "pdf"/);
+      assert.match(r.out, /"page_size": "A4"/);
+      assert.match(r.out, /轮询/);
       assert.equal(called, 0);
     } finally {
       globalThis.fetch = realFetch;
     }
   });
 
-  it("dry-run：cindy-media 显示宿主消息；--config 覆盖配置；--input 读文件", async () => {
-    const r = await cli(["dry-run", "capabilities/image.seedream-5-pro.cindy-media", "--input", '{"prompt":"猫","size":"1K"}']);
-    assert.equal(r.code, 0, r.err);
-    assert.match(r.out, /cindy\.send/);
-    assert.match(r.out, /"model": "bytedance-seed\/seedream-5-pro"/);
+  it("dry-run：第三方 driver 用 --driver 加载，显示渲染后的 execution.submit，不调用 driver 的 submit", async () => {
+    const r = await cli(["dry-run", ECHO_CAP, "--scenario", "upper", "--driver", ECHO]);
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.match(r.out, /交给 driver x-echo 的 execution\.submit/);
+    assert.match(r.out, /"mode": "upper"/);
+    assert.match(r.out, /"lang": "en"/);
+    const missing = await cli(["dry-run", ECHO_CAP, "--scenario", "plain"]);
+    assert.equal(missing.code, 2);
+    assert.match(missing.err, /--driver/);
+  });
 
+  it("dry-run：--config 覆盖配置；--input 读文件", async () => {
     const d = tmp();
-    writeFileSync(join(d, "in.json"), '{"prompt":"x"}');
-    const c = await cli(["dry-run", join(ROOT, "capabilities/image.seedream-5-pro"), "--scenario", "generate", "--input", "@in.json", "--config", "BASE_URL=https://staging.example.com"], d);
+    writeFileSync(join(d, "in.json"), '{"report_id":"r-1","columns":["region","amount"]}');
+    const c = await cli(["dry-run", join(ROOT, REPORT), "--scenario", "table", "--input", "@in.json", "--config", "BASE_URL=https://staging.example.com"], d);
     assert.equal(c.code, 0, c.err);
-    assert.match(c.out, /POST https:\/\/staging\.example\.com\//);
+    assert.match(c.out, /POST https:\/\/staging\.example\.com\/exports/);
+    assert.match(c.out, /"region"/);
   });
 
   it("dry-run：入参不合法时退出码 1 并说明原因；多个场景不指定时是用法错误", async () => {
-    const bad = await cli(["dry-run", "capabilities/image.seedream-5-pro", "--scenario", "generate", "--input", '{"prompt":"x","nope":1}']);
+    const bad = await cli(["dry-run", REPORT, "--scenario", "table", "--input", '{"report_id":"r","nope":1}']);
     assert.equal(bad.code, 1);
     assert.match(bad.out, /unknown field "nope"/);
-    const amb = await cli(["dry-run", "capabilities/image.seedream-5-pro"]);
+    const amb = await cli(["dry-run", REPORT]);
     assert.equal(amb.code, 2);
     assert.match(amb.err, /--scenario/);
   });
 
   it("describe：输出说明卡（扁平、严格的入参 Schema）", async () => {
-    const r = await cli(["describe", "capabilities/image.seedream-5-pro", "--scenario", "layers"]);
+    const r = await cli(["describe", REPORT, "--scenario", "pdf"]);
     assert.equal(r.code, 0, r.err);
     const card = JSON.parse(r.out);
-    assert.equal(card.address, "image.seedream-5-pro#layers");
+    assert.equal(card.address, "report.export#pdf");
     assert.equal(card.inputSchema.additionalProperties, false);
-    assert.deepEqual(card.fixed, { layer_decomposition: true });
+    assert.deepEqual(card.fixed, { format: "pdf" });
+    const e = await cli(["describe", ECHO_CAP, "--scenario", "upper", "--driver", ECHO]);
+    assert.equal(e.code, 0, e.err);
+    assert.deepEqual(JSON.parse(e.out).fixed, { mode: "upper" });
+  });
+
+  it("build --driver：第三方 driver 的能力也能生成 CAPABILITY.md", async () => {
+    const d = tmp();
+    const dir = join(d, "caps", "text.echo");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "capability.json"), readFileSync(join(ROOT, ECHO_CAP, "capability.json")));
+    assert.equal((await cli(["build", "caps"], d)).code, 1);
+    const b = await cli(["build", "caps", "--driver", join(ROOT, "test/fixtures/x-echo-driver.ts")], d);
+    assert.equal(b.code, 0, b.out + b.err);
+    assert.ok(existsSync(join(dir, "CAPABILITY.md")));
   });
 });
 

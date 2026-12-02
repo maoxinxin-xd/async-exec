@@ -47,7 +47,8 @@ export {
   type PollTiming,
 } from "./driver.js";
 export { httpDriver } from "./drivers/http.js";
-export { cindyMediaDriver, CINDY_MEDIA_OPERATIONS, type CindySend } from "./drivers/cindy-media.js";
+// 给 driver 作者：按 SDK 的模板语义渲染 execution 里的模板（ctx 用 DriverContext.template）
+export { render as renderTemplate, type TemplateContext } from "./template.js";
 
 // 校验引擎
 export { ajvEngine, precompiledEngine, setValidatorEngine, validatorEngine, type ValidatorEngine, type Validator, type SchemaKind } from "./validation.js";

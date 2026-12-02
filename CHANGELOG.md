@@ -2,22 +2,33 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/)，版本号遵循 [SemVer](https://semver.org/)（0.x 阶段次版本号可能包含不兼容变更）。
 
-## 未发布 / Unreleased
+## 0.3.0 — 只保留通用 SDK / SDK only
+
+SDK 不再包含任何领域内容。能力定义、Cindy 宿主 driver 和插件拆到独立的仓库，各自发版：
+[aigc-capabilities](https://github.com/maoxinxin-xd/aigc-capabilities)（`@miragari/aigc-capabilities`）、
+[async-exec-cindy](https://github.com/maoxinxin-xd/async-exec-cindy)（`@miragari/async-exec-cindy`）。
+
+The SDK no longer ships domain content. Capability definitions, the Cindy host driver and the plugin now live in their own repositories and packages.
+
+### 不兼容变更 / Breaking
+
+- `cindy-media` driver 移出核心，改由 `@miragari/async-exec-cindy` 提供，名字改为 `x-cindy-media`（能力定义里的 `execution.driver` 要同步改）。移除的导出：`cindyMediaDriver`、`CINDY_MEDIA_OPERATIONS`、`CindySend` 与类型 `CindyMediaExecutionDef`。内置 driver 现在只有 `http`，元 Schema 里 `execution.driver` 只接受 `http` 或 `x-…`。
+- 命令行 `new` 去掉 `--driver cindy-media`；模板的示例字段从 `prompt` 改为 `text`。
+- 仓库不再带 `capabilities/` 与 `apps/`（npm 包本来就不含它们）。
 
 ### 新增 / Added
 
-- 内置检查 `count`：统计数组字段里满足条件的元素个数（`where` / `min` / `max` / `label`），用于 “content 数组 + role” 形式的接口（Seedance、MiniMax H3、万相 3.0 等）。
-- 能力 `video.seedance-2-5`、`video.seedance-2-5-flash`（火山方舟直连）：文生、首帧、首尾帧、全模态参考、视频编辑、视频延长 6 个场景；按官方文档编写，尚未真实调用验证。
-- 能力 `image.seedream-5-pro` 改为直连火山方舟官方接口（`ARK_API_KEY`，模型 `doubao-seedream-5-0-pro-260628`）：`generate` / `layers` / `rgba` 三个场景，规则与错误目录按官方文档和错误码重写；图层拆分支持 `size=auto`。按官方文档编写，尚未真实调用验证（`experimental`）。
-
-### 移除 / Removed
-
-- 原经 Cindy LLM 网关的 `image.seedream-5-pro`（早期验证 SDK 的产物）归档为 `archive/image.seedream-5-pro.cindy-gateway/`（id 改为 `image.seedream-5-pro.cindy-gateway`，`deprecated`），不再属于能力目录；它的真实调用固件仍作为 SDK 回归测试样本（`test/seedream-gateway.test.ts`）。用到网关地址、`CINDY_LLM_API_KEY` 或入参 `model: "bytedance-seed/seedream-5-pro"` 的调用方，请改用直连定义，或在 Cindy 插件里使用 `image.seedream-5-pro.cindy-media`。
+- 给 driver 作者的公开 API：`renderTemplate(value, ctx.template)` 与类型 `TemplateContext`，渲染语义与内置 http 完全一致。第三方 driver 只依赖公开 API 就能做成独立的包。
+- 命令行 `--driver <包名或文件>`（可重复）：`validate` / `dry-run` / `describe` / `build` 加载第三方 driver（模块默认导出一个无参工厂）。能力用了没加载的 `x-` driver 时，报错会提示用 `--driver`。
+- `dry-run` 支持第三方 driver：不调用它的发送逻辑，显示渲染后的 `execution.submit`。
+- 内置检查 `count`：统计数组字段里满足条件的元素个数（`where` / `min` / `max` / `label`），用于 “content 数组 + role” 形式的接口。
+- skill 新增非 AIGC 的示例 `report.example-poll`（异步导出报表，表格 / PDF 两个场景）。
 
 ### 改进 / Changed
 
 - 检查失败的 `error.details[].keyword` 统一为 `check`（原来固定写 `pixelArea`）。
-- 入参校验报错更聚焦：`anyOf`（如 content 数组的元素形状）失败时按元素的 `type` 只报对应分支的错误，`const` 报错写出期望值。例如 role 写错只报 `/content/0/role must be "first_frame"`。
+- 入参校验报错更聚焦：`anyOf`（如 content 数组的元素形状）失败时按元素的 `type` 只报对应分支的错误，`const` 报错写出期望值。
+- 测试只用中性的样例能力（`test/fixtures/`），不再引用真实上游的定义。
 
 ## 0.2.0 — 命令行与 Agent skill / CLI and agent skill
 

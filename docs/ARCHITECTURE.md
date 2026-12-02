@@ -25,9 +25,8 @@ flowchart TB
 
   subgraph drv["Driver 接口（可替换）"]
     direction TB
-    http["http"]
-    cm["cindy-media"]
-    x["x-* 第三方"]
+    http["http（内置）"]
+    x["x-*（独立的包）"]
   end
 
   caller --> api
@@ -49,42 +48,29 @@ SDK 只负责中间这层：任务怎么推进、什么时候重试、错误怎�
 | 参数校验引擎 | `src/validation.ts`（预编译生成：`src/standalone.ts`） |
 | 结果提取、错误分类与注释 | `src/executor.ts`、`src/driver.ts`（`classifySubmitStatus` / `classifyPollStatus`）、`src/catalog.ts`（`annotate`） |
 | Store | `src/types.ts`（接口与契约）、`src/sqlite-store.ts`、`src/pg-store.ts`、`src/memory-store.ts`；一致性测试 `src/testing/store-conformance.ts`（说明见 [STORES.md](STORES.md)） |
-| Driver | `src/driver.ts`（接口）、`src/drivers/http.ts`、`src/drivers/cindy-media.ts`、`src/drivers/index.ts` |
-| 能力定义 | `capabilities/*/capability.ts` → 生成 `capability.json` / `CAPABILITY.md` |
+| Driver | `src/driver.ts`（接口）、`src/drivers/http.ts`、`src/drivers/index.ts`；给 driver 作者的 `renderTemplate` 在 `src/template.ts` |
+| 能力定义 | 不在本仓库：放在使用方自己的仓库，用 `async-exec build` 生成 `capability.json` / `CAPABILITY.md`（例子见 [aigc-capabilities](https://github.com/maoxinxin-xd/aigc-capabilities)） |
 
 ## 2. 执行通道
 
 ```mermaid
 flowchart TB
-  subgraph defs["两份独立的能力定义（同源不共用）"]
-    direction TB
-    c1["image.seedream-5-pro<br/>config: BASE_URL · secrets: ARK_API_KEY<br/>场景：generate / layers / rgba"]
-    c2["image.seedream-5-pro.cindy-media<br/>无 config · 无 secrets<br/>场景：generate（Guide 字段）"]
-  end
-
-  c1 --> d1["http driver<br/>fetch"]
-  c2 --> d2["cindy-media driver<br/>cindy.send(media_request)"]
-
-  d2 --> host["Cindy 宿主<br/>注入 model · 管凭证与计费"]
-  host --> gw["模型网关"]
-  d1 --> ark["火山方舟官方接口<br/>/api/v3/images/generations"]
-  gw --> ark
-  ark --> up["Seedream 5.0 pro"]
-
-  x["x-* 第三方 driver<br/>CLI · MCP · gRPC …"] -.-> other["其他执行方式"]
+  def["能力定义<br/>execution.driver"]
+  def -->|"http（缺省）"| d1["http driver（内置）<br/>fetch"]
+  def -->|"x-…"| d2["第三方 driver（独立的包）<br/>经 ExecutorOptions.drivers 注册<br/>命令行用 --driver 加载"]
+  d1 --> api["HTTP API<br/>同步 / 提交 + 轮询"]
+  d2 --> other["宿主通道 · gRPC · CLI · MCP …"]
 ```
 
-两条通道最后到的是同一个模型，但各自的契约不同：直连方舟可用图层拆分、透明背景；经宿主只收 Cindy Guide 列出的字段。
-所以定义分开写、规则证据分开存（各自的 `fixtures/`），不共用。
+SDK 只内置 http。其他执行方式做成独立的包，driver 名以 `x-` 开头，只依赖 SDK 的公开 API；
+同一个上游经两种通道调用时，写两份独立的能力定义，契约和证据各自维护，不共用。
 
-| 图中模块 | 源码 |
+| 图中模块 | 源码 / 位置 |
 |---|---|
-| 直连定义 | `capabilities/image.seedream-5-pro/` |
-| 宿主通道定义 | `capabilities/image.seedream-5-pro.cindy-media/` |
-| 已归档的网关版定义 | `archive/image.seedream-5-pro.cindy-gateway/`（早期验证用，不再维护） |
 | http driver | `src/drivers/http.ts`、`src/http.ts` |
-| cindy-media driver | `src/drivers/cindy-media.ts`（宿主错误码分类：`classifyHostError`） |
 | 第三方 driver 命名与替换 | `src/executor.ts`（`ExecutorOptions.drivers`，名字须为 `x-*`） |
+| 命令行加载第三方 driver | `src/cli.ts`（`loadDrivers`：默认导出无参工厂） |
+| 第三方 driver 的样例 | `test/fixtures/x-echo-driver.ts`；真实例子 [async-exec-cindy](https://github.com/maoxinxin-xd/async-exec-cindy)（`x-cindy-media`） |
 
 ## 3. 一次任务
 
@@ -166,19 +152,18 @@ flowchart TB
     n4["generateStandaloneValidators"]
   end
 
-  subgraph build["插件构建期（Node）"]
+  subgraph build["沙箱应用的构建期（Node）"]
     direction TB
     b1["能力定义"] --> b2["预编译校验器 .cjs"]
-    b2 --> b3["esbuild → main.js"]
-    b1 --> b4["说明卡 → ghost.json 工具参数"]
+    b2 --> b3["打包（如 esbuild）"]
   end
 
-  subgraph sandbox["Cindy 插件沙箱 · 入口 /core"]
+  subgraph sandbox["受限沙箱（浏览器 / 插件宿主）· 入口 /core"]
     direction TB
-    s1["禁止 eval · 只有全局 cindy"]
+    s1["禁止 eval · 没有 Node 内置模块"]
     s2["MemoryStore"]
     s3["precompiledEngine"]
-    s4["cindy-media driver"]
+    s4["http 或宿主通道的 x- driver"]
   end
 
   n4 --> b2
@@ -186,19 +171,17 @@ flowchart TB
 ```
 
 `@miragari/async-exec/core` 不依赖 Node，`npm run check:portable` 会以浏览器平台打包来保证这一点。
-沙箱里用不了 Ajv 运行时编译，所以校验代码在构建期生成；预编译与运行时用同一套 Ajv 选项，结果和报错一致（`test/cindy-media.test.ts` 保证）。
+沙箱里用不了 Ajv 运行时编译，所以校验代码在构建期生成；预编译与运行时用同一套 Ajv 选项，结果和报错一致（`test/drivers.test.ts` 保证）。
 
 | 图中模块 | 源码 |
 |---|---|
 | 命令行 | `src/cli.ts`（`async-exec`：new / validate / dry-run / describe / build / skill），入口 `src/bin.ts`；说明见 [skill](../skills/async-exec-capability/SKILL.md) |
 | Node 入口 | `src/index.ts`（= `src/core.ts` + 文件加载、预编译生成）；存储 `src/sqlite.ts`（`/sqlite`）、`src/pg.ts`（`/pg`）；测试工具 `src/testing.ts`（`/testing`）。仓库内部用的实现细节在 `src/internal.ts`（不发布） |
 | 可移植入口 | `src/core.ts`；检查脚本 `scripts/check-portable.ts` |
-| 插件构建 | `apps/cindy-plugin/scripts/build.ts`（清单定义 `apps/cindy-plugin/src/manifest.ts`） |
-| 插件运行 | 沙箱入口 `apps/cindy-plugin/src/main.ts`、工具逻辑 `apps/cindy-plugin/src/app.ts`；打包产物测试 `apps/cindy-plugin/test/run-bundle.mjs` |
+| 沙箱应用的完整例子 | [async-exec-cindy](https://github.com/maoxinxin-xd/async-exec-cindy) 的 Cindy 插件应用（构建、打包产物测试） |
 
 ## 维护约定
 
 - 图用 Mermaid 写在本文件里，GitHub 和多数编辑器可直接渲染；改图只改这里，不另存图片。
-- 以下改动需要同步更新对应的图和源码表：新增或删除 driver、Store 实现、任务状态或状态转移、提交结果类型、入口（`core` / `index`）导出范围、插件应用的构建步骤。
-- 新增能力**不需要**改图，除非它引入了新的执行通道；能力本身的说明在各自的 `CAPABILITY.md`。
+- 以下改动需要同步更新对应的图和源码表：新增或删除 driver、Store 实现、任务状态或状态转移、提交结果类型、入口（`core` / `index`）导出范围、命令行的 driver 加载约定。
 - 每张图保持在一屏内可读；装不下就拆成新的一节，不要把字缩小。

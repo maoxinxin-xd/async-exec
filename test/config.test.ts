@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import { CapabilityError, Executor, createExecutor, envConfig, TemplateSyntaxError, type CapabilityDef, type ExecutorOptions } from "../src/index.js";
+import { fileURLToPath } from "node:url";
+import { CapabilityError, Executor, createExecutor, envConfig, loadCapability, TemplateSyntaxError, type CapabilityDef, type ExecutorOptions } from "../src/index.js";
 import { parseTemplateString } from "../src/internal.js";
 import { SqliteStore } from "../src/sqlite.js";
-import { seedream5Pro, ARK_BASE_URL, IMAGES_PATH } from "../capabilities/image.seedream-5-pro/capability.js";
+
+// 样例能力：BASE_URL 有缺省值和格式约束（test/fixtures/capabilities/report.export）
+const reportExport = loadCapability(fileURLToPath(new URL("./fixtures/capabilities/report.export/capability.json", import.meta.url)));
 
 const sent: Array<{ url: string; body: any; headers: any }> = [];
 const fakeFetch: typeof fetch = async (url, init) => {
@@ -216,27 +219,28 @@ describe("config：运行时与快照", () => {
   });
 });
 
-describe("config：seedream-5-pro 的 BASE_URL", () => {
-  const withSeedream = async (opts: Partial<ExecutorOptions>) => {
-    const ex = await createExecutor({ store: new SqliteStore(":memory:"), fetch: fakeFetch, secrets: () => "fake-key-for-tests-0001", ...opts }, [seedream5Pro]);
+describe("config：样例能力 report.export 的 BASE_URL", () => {
+  const submitOnce = async (opts: Partial<ExecutorOptions>) => {
+    const ex = await createExecutor({ store: new SqliteStore(":memory:"), fetch: fakeFetch, secrets: () => "fake-key-for-tests-0001", ...opts }, [reportExport]);
     live.push(ex);
-    const { taskId } = await ex.submit("image.seedream-5-pro#generate", { prompt: "x" });
-    return (await ex.wait(taskId, { timeoutMs: 3000 }))!;
+    await ex.submit("report.export#table", { report_id: "r1" });
+    for (let i = 0; i < 100 && !sent.length; i++) await new Promise((r) => setTimeout(r, 5));
+    ex.stop();
   };
-  it("缺省指向方舟官方地址", async () => {
-    await withSeedream({});
-    assert.equal(sent[0]!.url, `${ARK_BASE_URL}${IMAGES_PATH}`);
+  it("缺省用定义里的地址", async () => {
+    await submitOnce({});
+    assert.equal(sent[0]!.url, "https://reports.example.com/api/exports");
   });
   it("可覆盖为测试环境，路径保持不变", async () => {
-    await withSeedream({ config: { BASE_URL: "https://llm-test.example.com" } });
-    assert.equal(sent[0]!.url, `https://llm-test.example.com${IMAGES_PATH}`);
+    await submitOnce({ config: { BASE_URL: "https://staging.example.com" } });
+    assert.equal(sent[0]!.url, "https://staging.example.com/exports");
     sent.length = 0;
-    await withSeedream({ config: { BASE_URL: "http://127.0.0.1:8080/gw" } });
-    assert.equal(sent[0]!.url, `http://127.0.0.1:8080/gw${IMAGES_PATH}`);
+    await submitOnce({ config: { BASE_URL: "http://127.0.0.1:8080/gw" } });
+    assert.equal(sent[0]!.url, "http://127.0.0.1:8080/gw/exports");
   });
   it("格式不对在注册时就拒绝：结尾斜杠、查询串、非 http、含空白", () => {
     for (const bad of ["https://h.example.com/", "https://h.example.com?x=1", "ftp://h.example.com", "h.example.com", "https://h .example.com", ""]) {
-      const msg = errOf(() => mkExec({ config: { BASE_URL: bad } }).register(seedream5Pro));
+      const msg = errOf(() => mkExec({ config: { BASE_URL: bad } }).register(reportExport));
       assert.match(msg, /BASE_URL/, `should reject ${JSON.stringify(bad)}`);
     }
   });

@@ -89,21 +89,13 @@
 
 `poll` 另有：`intervalMs`（首次间隔，缺省 2000）、`backoff`（间隔倍数，缺省 1.5）、`maxIntervalMs`（间隔上限，缺省 15000）。
 
-### `driver: "cindy-media"`
+### 第三方 driver（`x-…`）
 
-在 Cindy 插件里经宿主的媒体直调（`media_request`）。网关地址、凭证、计费都由宿主管理，所以这类能力通常**没有 `config` 和 `secrets`**。目前只支持 `completion.mode: "sync"`。
+SDK 只内置 http。其他执行方式（宿主通道、gRPC、CLI…）由**独立的包**提供，名字以 `x-` 开头，`execution` 里的字段由该 driver 定义和校验——写法看 driver 包自己的文档（例如 [async-exec-cindy](https://github.com/maoxinxin-xd/async-exec-cindy) 的 `x-cindy-media`）。
 
-| 字段 | 作用 |
-|---|---|
-| `submit.operation` | 宿主支持的操作：`image.generate` / `audio.speech` |
-| `submit.model` | Cindy 里的模型 id，如 `bytedance-seed/seedream-5-pro`。由宿主注入，**不进请求体** |
-| `submit.body` | 请求体模板，按该模型在 Cindy 通道里的文档写，通常是 `"{{input}}"` |
-
-插件清单要声明 `"cindy": { "models": ["media_request"] }`。宿主拒绝时任务失败为 `CONFIG`，宿主错误码保留在 `error.details.hostErrorCode`。
-
-### 自定义 driver
-
-名字以 `x-` 开头，字段由该 driver 自己定义和校验，经 `createExecutor({ drivers: [...] })` 注册。`dry-run` 只支持内置 driver。
+- 运行时：`createExecutor({ drivers: [cindyMediaDriver()] }, caps)` 这样注册。
+- 命令行：`validate` / `dry-run` / `describe` / `build` 都加 `--driver <包名或文件>`（可重复），否则会报 `driver "x-…" is not supported`。
+- `dry-run` 不会调用第三方 driver 的发送逻辑，只显示渲染后的 `execution.submit`。
 
 ## completion（完成方式）
 
@@ -188,7 +180,7 @@
 例：`{ "kind": "pixelArea", "field": "size", "min": 921600, "max": 4624220, "ratio": [0.0625, 16] }`；
 `{ "kind": "count", "field": "content", "where": { "role": "first_frame" }, "min": 1, "max": 1, "label": "first-frame images" }`。
 
-**“content 数组 + role”形式的接口**（Seedance、MiniMax H3、万相 3.0 等）：输入直接用官方的 `content` 数组，元素形状用 `items: { anyOf: [...] }` 列出（每种形状显式写 `additionalProperties: false`，严格化不会深入 `anyOf`），各场景只允许该用法的 role，个数约束用 `count`。不要试图把它拆成扁平字段再用模板拼回数组——模板没有循环。参考 `capabilities/_shared/seedance-2-5.ts`。
+**“content 数组 + role”形式的接口**（Seedance、MiniMax H3、万相 3.0 等）：输入直接用官方的 `content` 数组，元素形状用 `items: { anyOf: [...] }` 列出（每种形状显式写 `additionalProperties: false`，严格化不会深入 `anyOf`），各场景只允许该用法的 role，个数约束用 `count`。不要试图把它拆成扁平字段再用模板拼回数组——模板没有循环。参考 [aigc-capabilities](https://github.com/maoxinxin-xd/aigc-capabilities) 的 `capabilities/_shared/seedance-2-5.ts`。
 
 场景名用小写单词：`generate`、`edit`、`layers`、`rgba`。场景**不能**单独改执行方式、完成方式、策略、出参、版本和验证状态，这些是整个能力共用的。
 
@@ -221,7 +213,7 @@
 | `nextAction` | `fix_input` / `retry` / `wait` / `ask_user` / `abort`，覆盖缺省建议 |
 | `retryable` | 调用方重新提交一个新任务是否有意义（建议性） |
 
-`match` 里写的条件要同时满足；至少写一个条件。对结果不明（`OUTCOME_UNKNOWN`）的错误只会附上 `hint`，不能改成可重试，避免重复计费。经 `cindy-media` 的宿主错误（`ok:false`）匹配文本是 `"<错误码>: <信息>"`，用 `regex: "^(QUOTA|…)"` 匹配。
+`match` 里写的条件要同时满足；至少写一个条件。对结果不明（`OUTCOME_UNKNOWN`）的错误只会附上 `hint`，不能改成可重试，避免重复计费。第三方 driver 的错误文本格式由该 driver 决定（例如 `x-cindy-media` 的宿主错误是 `"<错误码>: <信息>"`，可用 `regex: "^(QUOTA|…)"` 匹配）。
 
 ## verified（验证状态）
 

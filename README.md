@@ -10,13 +10,13 @@
 [English](https://github.com/maoxinxin-xd/async-exec/blob/main/README.en.md)
 
 ```ts
-const { taskId } = await executor.submit("image.generate", { prompt: "一只橘猫" }); // 立即返回
-const task = await executor.wait(taskId);                                           // succeeded / failed / unknown …
+const { taskId } = await executor.submit("report.export", { report_id: "sales-2026-11" }); // 立即返回
+const task = await executor.wait(taskId);                                                  // succeeded / failed / unknown …
 ```
 
 ## 它解决什么
 
-接入生成类、长耗时、按次计费的 API 时，每个调用方都在重复写同一套东西：参数校验、提交、轮询、超时、重试、去重、
+接入长耗时、异步、按次计费的 API（报表导出、转码、批处理、支付对账、AI 生成……）时，每个调用方都在重复写同一套东西：参数校验、提交、轮询、超时、重试、去重、
 进程重启后的恢复，以及“请求发出去了但不知道成没成功”时该怎么办。async-exec 把这些收进一个嵌入式的 TypeScript 库：
 
 - **能力用数据描述**：入参 / 出参是 JSON Schema，请求是模板，完成方式是 `sync` 或 `poll`。定义可以写成 JSON、YAML 或 TS。
@@ -32,7 +32,7 @@ const task = await executor.wait(taskId);                                       
 - 错误分类 + 能力自带的错误目录（给人和 Agent 的提示），`nextAction` 告诉调用方下一步
 - 对账：`resolve()` 给 `unknown` 任务一个有审计记录的结论
 - 存储可换：SQLite（默认）、PostgreSQL、内存；附带一致性测试，自己实现也能验证
-- 执行方式可换：内置 `http` 和 `cindy-media`（Cindy 插件宿主），可按 `Driver` 接口接入其他方式
+- 执行方式可换：内置 `http`；其他方式（宿主通道、gRPC、CLI…）按 `Driver` 接口做成独立的包接入
 - 可移植核心：可在浏览器 / 插件沙箱里运行，支持禁止 `eval` 的环境（构建期预编译校验器）
 - 对 AI / Agent 友好：`describe()` 直接给出可作为工具参数的扁平 Schema、示例、规则与错误目录
 
@@ -54,14 +54,14 @@ npm install @miragari/async-exec                  # 只用内存存储 / 浏览�
 import { createExecutor, defineCapability, envSecrets } from "@miragari/async-exec";
 import { SqliteStore } from "@miragari/async-exec/sqlite";
 
-const generate = defineCapability({
-  id: "image.generate",
+const exportReport = defineCapability({
+  id: "report.export",
   input: {
     type: "object",
-    required: ["prompt"],
+    required: ["report_id"],
     properties: {
-      prompt: { type: "string", minLength: 1 },
-      quality: { enum: ["low", "high"], default: "low" }, // 缺省值会自动补上
+      report_id: { type: "string", minLength: 1 },
+      format: { enum: ["xlsx", "pdf"], default: "xlsx" }, // 缺省值会自动补上
     },
   },
   output: { type: "object", required: ["url"], properties: { url: { type: "string" } } },
@@ -70,13 +70,13 @@ const generate = defineCapability({
     driver: "http",
     submit: {
       method: "POST",
-      url: "https://api.example.com/v1/images",
+      url: "https://api.example.com/v1/exports",
       headers: { Authorization: "Bearer {{secret.EXAMPLE_KEY}}" },
       body: "{{input}}",
     },
     poll: {
       method: "GET",
-      url: "https://api.example.com/v1/images/{{remoteId}}",
+      url: "https://api.example.com/v1/exports/{{remoteId}}",
       headers: { Authorization: "Bearer {{secret.EXAMPLE_KEY}}" },
       intervalMs: 2000,
     },
@@ -93,10 +93,10 @@ const generate = defineCapability({
 
 const executor = await createExecutor(
   { store: new SqliteStore("./tasks.db"), secrets: envSecrets() }, // 密钥从环境变量 EXAMPLE_KEY 读取
-  [generate],
+  [exportReport],
 );
 
-const { taskId } = await executor.submit("image.generate", { prompt: "一只橘猫" });
+const { taskId } = await executor.submit("report.export", { report_id: "sales-2026-11" });
 const task = await executor.wait(taskId, { timeoutMs: 60_000 });
 
 if (task?.status === "succeeded") console.log(task.result);           // { url: "…" }
@@ -112,11 +112,11 @@ else if (task?.error) console.log(task.error.code, task.error.nextAction, task.e
 一个能力 = 入参 Schema + 出参 Schema + 执行方式 + 完成方式 + 策略。能力定义是**开发者维护的纯数据**：
 结果要哪些字段、计费怎么标注（`x-billing` 等 `x-*` 字段原样保留）、规则说明与错误提示都由你决定，SDK 只守住执行与校验的边界。
 
-一个能力常有几种用法（例如“文生图 / 图生图 / 图层拆分”），各自的必填、可选、禁用字段不同。
+一个能力常有几种用法（例如“导出表格 / 导出 PDF”，或图片接口的“生图 / 图层拆分”），各自的必填、可选、禁用字段不同。
 SDK 不用 `allOf / if / then`，而是给每种用法一份**扁平 Schema**（场景），调用时写成 `能力id#场景`：
 
 ```ts
-await executor.submit("image.seedream-5-pro#layers", { prompt: "…", image: "https://…" });
+await executor.submit("report.export#pdf", { report_id: "sales-2026-11", page_size: "A4" });
 ```
 
 ### 任务生命周期
@@ -186,8 +186,8 @@ const store = await PgStore.open({ pool }); // 缺省表 public.async_exec_tasks
 `execution.driver` 决定请求怎么发出去：
 
 - `http`（缺省）：直接发 HTTP 请求，支持 `sync` / `poll`、取消、幂等键头
-- `cindy-media`：在 Cindy 插件里经宿主的媒体直调；网关、凭证、计费都由宿主管理
-- 自定义：实现 `Driver` 接口，名字以 `x-` 开头，经 `createExecutor({ drivers: [myDriver] })` 注册
+- 其他方式：实现 `Driver` 接口，名字以 `x-` 开头，做成独立的包，经 `createExecutor({ drivers: [myDriver] })` 注册；命令行用 `--driver <包名>` 加载。
+  例：[async-exec-cindy](https://github.com/maoxinxin-xd/async-exec-cindy) 提供 `x-cindy-media`（在 Cindy 插件里经宿主的媒体通道调用模型）
 
 driver 只负责“发出去、拿回来、归类”，任务状态机、重试、对账、错误注释都由 SDK 统一处理。
 
@@ -201,12 +201,12 @@ setValidatorEngine(precompiledEngine(validators)); // 禁止 eval 的环境（CS
 const executor = await createExecutor({ store: new MemoryStore() }, [capability]);
 ```
 
-`/core` 入口不依赖任何 Node 模块。仓库里的 [Cindy 插件](https://github.com/maoxinxin-xd/async-exec/tree/main/apps/cindy-plugin) 是完整的实际例子。
+`/core` 入口不依赖任何 Node 模块。[async-exec-cindy](https://github.com/maoxinxin-xd/async-exec-cindy) 里的 Cindy 插件是完整的实际例子。
 
 ## 给 AI / Agent 用
 
 ```ts
-const card = executor.describe("image.generate");
+const card = executor.describe("report.export");
 // card.inputSchema：扁平、严格的 JSON Schema，可直接作为 LLM 工具参数
 // card.example / card.rules / card.errors / card.verified：示例、规则（谁保证、证据）、错误目录、验证状态
 ```
@@ -218,12 +218,14 @@ const card = executor.describe("image.generate");
 包里自带命令行工具 `async-exec`，维护能力定义时用（都不发网络请求、不读取真实密钥）：
 
 ```bash
-npx async-exec new image.my-model            # 新建能力目录（模板本身就能通过校验；异步接口加 --mode poll）
+npx async-exec new report.export             # 新建能力目录（模板本身就能通过校验；异步接口加 --mode poll）
 npx async-exec validate                      # 校验 ./capabilities 下所有能力：拼写、模板、场景、示例、证据路径…
-npx async-exec dry-run capabilities/image.my-model --input '{"prompt":"猫"}'   # 看实际会发出的请求，不发送
-npx async-exec describe capabilities/image.my-model   # Agent 看到的说明卡
+npx async-exec dry-run capabilities/report.export --input '{"text":"测试"}'   # 看实际会发出的请求，不发送
+npx async-exec describe capabilities/report.export   # Agent 看到的说明卡
 npx async-exec build --check                 # 生成物（CAPABILITY.md 等）是否过期，适合放进 CI
 ```
+
+能力用了第三方 driver 时，各命令加 `--driver <包名>`（如 `--driver @miragari/async-exec-cindy`）。
 
 还带了一个给 Agent 用的 skill，教它怎么新增和维护能力：每个字段的含义、什么时候拆场景、怎么在不花钱不泄密的前提下验证上游、提交前检查什么。
 装到项目里（Claude Code 会自动发现 `.claude/skills`；其他 Agent 用 `--to` 指定目录）：
@@ -267,8 +269,16 @@ npx async-exec skill install                 # → .claude/skills/async-exec-cap
 
 - [能力定义规范](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/SCHEMA.md)：字段、规则、错误目录、密钥、driver、对账
 - [场景](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/SCENARIOS.md) · [模板语言](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/TEMPLATE.md) · [存储](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/STORES.md) · [架构](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/ARCHITECTURE.md)
-- [真实能力示例](https://github.com/maoxinxin-xd/async-exec/tree/main/capabilities)：Seedream 5.0 pro（直连火山方舟 / 经 Cindy 宿主）与 Seedance 2.5 系列，附验证记录
 - [更新日志](https://github.com/maoxinxin-xd/async-exec/blob/main/CHANGELOG.md)
+
+## 相关仓库
+
+SDK 本身不包含任何领域的能力定义。按应用方向分开维护、各自发版：
+
+| 仓库 | npm 包 | 内容 |
+|---|---|---|
+| [aigc-capabilities](https://github.com/maoxinxin-xd/aigc-capabilities) | `@miragari/aigc-capabilities` | AIGC 方向的能力定义：直连各家官方接口（火山方舟 Seedream、Seedance……），附规则、错误目录与验证记录 |
+| [async-exec-cindy](https://github.com/maoxinxin-xd/async-exec-cindy) | `@miragari/async-exec-cindy` | Cindy 插件宿主的 driver `x-cindy-media`、经该通道的能力定义，以及基于它的 Cindy 插件 |
 
 ## 边界
 
@@ -288,12 +298,12 @@ npx async-exec skill install                 # → .claude/skills/async-exec-cap
 npm test                 # 单元与集成测试（本地 mock 上游）
 npm run test:pg          # 在临时 PostgreSQL 上测 PgStore（需要本机装有 PostgreSQL）
 npm run check:portable   # 可移植核心不得引入 Node 专属模块
-npm run test:apps        # 仓库内应用（Cindy 插件）的构建与测试
-npm run cli -- validate  # 在仓库里运行命令行工具
+npm run schema:check     # 元 Schema 与 src/meta-schema.ts 是否一致
+npm run cli -- --help    # 在仓库里运行命令行工具
 npm run build
 ```
 
-仓库结构：`src/` SDK 本体 · `capabilities/` 能力定义与验证记录 · `skills/` Agent skill · `apps/cindy-plugin/` Cindy 插件（不发布）· `docs/` 文档 · `schema/` 元 Schema。
+仓库结构：`src/` SDK 本体 · `skills/` Agent skill · `docs/` 文档 · `schema/` 元 Schema · `test/` 测试（`test/fixtures/` 里是中性的样例能力和样例第三方 driver）。
 在本仓库工作的 Agent 先看 [AGENTS.md](https://github.com/maoxinxin-xd/async-exec/blob/main/AGENTS.md)。
 
 ## 许可证

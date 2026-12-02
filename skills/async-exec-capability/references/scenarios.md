@@ -5,7 +5,7 @@
 | 维度 | 例子 | 用什么区分 |
 |---|---|---|
 | 模型 / 模型版本 | Seedream 4.5 和 5.0 pro | **不同的能力 id**：`image.seedream-4-5`、`image.seedream-5-pro` |
-| 执行通道 | 直连官方接口；经 Cindy 宿主 | **不同的能力 id**：`image.seedream-5-pro`、`image.seedream-5-pro.cindy-media`。即使背后是同一个网关，也各自独立维护定义和证据，不共用 |
+| 执行通道 | 直连官方接口；经 Cindy 宿主 | **不同的能力 id**：`image.seedream-5-pro`、`image.seedream-5-pro.cindy-media`。即使背后是同一个模型，也各自独立维护定义和证据，不共用 |
 | 同一模型的不同用法 | 普通生图；图层拆分；透明背景 | **场景**：`#generate`、`#layers`、`#rgba`，只在字段规则不同时拆 |
 | 定义本身的修订 | 改了规则、加了字段 | **`version`**：`"1"` → `"2"` |
 

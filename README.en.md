@@ -11,13 +11,13 @@ drives the task to a final state in the background — query it, wait for it, or
 [中文](https://github.com/maoxinxin-xd/async-exec/blob/main/README.md)
 
 ```ts
-const { taskId } = await executor.submit("image.generate", { prompt: "an orange cat" }); // returns immediately
-const task = await executor.wait(taskId);                                                 // succeeded / failed / unknown …
+const { taskId } = await executor.submit("report.export", { report_id: "sales-2026-11" }); // returns immediately
+const task = await executor.wait(taskId);                                                  // succeeded / failed / unknown …
 ```
 
 ## Why
 
-Integrating generative, long-running or pay-per-call APIs means every caller rewrites the same machinery: input validation,
+Integrating long-running, asynchronous or pay-per-call APIs (report exports, transcoding, batch jobs, payment reconciliation, AI generation…) means every caller rewrites the same machinery: input validation,
 submission, polling, timeouts, retries, de-duplication, recovery after a restart — and deciding what to do when a request
 went out but you cannot tell whether it succeeded. async-exec packages all of that into an embeddable TypeScript library:
 
@@ -36,7 +36,7 @@ went out but you cannot tell whether it succeeded. async-exec packages all of th
 - Error classification plus a per-capability error catalog (hints for humans and agents); `nextAction` tells the caller what to do next
 - Reconciliation: `resolve()` gives an `unknown` task an audited conclusion
 - Pluggable storage: SQLite (default), PostgreSQL, in-memory — with a conformance suite to verify your own
-- Pluggable execution: built-in `http` and `cindy-media` (Cindy plugin host); add others through the `Driver` interface
+- Pluggable execution: built-in `http`; other channels (host bridges, gRPC, CLI…) plug in as separate packages through the `Driver` interface
 - Portable core that runs in browsers and plugin sandboxes, including environments that forbid `eval` (validators precompiled at build time)
 - Agent-friendly: `describe()` returns a flat schema ready to use as LLM tool parameters, plus examples, rules and the error catalog
 
@@ -58,14 +58,14 @@ Integrating a submit-then-poll API:
 import { createExecutor, defineCapability, envSecrets } from "@miragari/async-exec";
 import { SqliteStore } from "@miragari/async-exec/sqlite";
 
-const generate = defineCapability({
-  id: "image.generate",
+const exportReport = defineCapability({
+  id: "report.export",
   input: {
     type: "object",
-    required: ["prompt"],
+    required: ["report_id"],
     properties: {
-      prompt: { type: "string", minLength: 1 },
-      quality: { enum: ["low", "high"], default: "low" }, // defaults are filled in
+      report_id: { type: "string", minLength: 1 },
+      format: { enum: ["xlsx", "pdf"], default: "xlsx" }, // defaults are filled in
     },
   },
   output: { type: "object", required: ["url"], properties: { url: { type: "string" } } },
@@ -74,13 +74,13 @@ const generate = defineCapability({
     driver: "http",
     submit: {
       method: "POST",
-      url: "https://api.example.com/v1/images",
+      url: "https://api.example.com/v1/exports",
       headers: { Authorization: "Bearer {{secret.EXAMPLE_KEY}}" },
       body: "{{input}}",
     },
     poll: {
       method: "GET",
-      url: "https://api.example.com/v1/images/{{remoteId}}",
+      url: "https://api.example.com/v1/exports/{{remoteId}}",
       headers: { Authorization: "Bearer {{secret.EXAMPLE_KEY}}" },
       intervalMs: 2000,
     },
@@ -97,10 +97,10 @@ const generate = defineCapability({
 
 const executor = await createExecutor(
   { store: new SqliteStore("./tasks.db"), secrets: envSecrets() }, // reads EXAMPLE_KEY from the environment
-  [generate],
+  [exportReport],
 );
 
-const { taskId } = await executor.submit("image.generate", { prompt: "an orange cat" });
+const { taskId } = await executor.submit("report.export", { report_id: "sales-2026-11" });
 const task = await executor.wait(taskId, { timeoutMs: 60_000 });
 
 if (task?.status === "succeeded") console.log(task.result);           // { url: "…" }
@@ -117,11 +117,11 @@ A capability = input schema + output schema + execution + completion + policy. D
 which result fields to keep, how to annotate billing (`x-*` fields such as `x-billing` are preserved as-is), the rules and the
 error hints are your call. The SDK guards the boundary: execution and validation.
 
-A capability often has several uses (text-to-image, image-to-image, layer decomposition…) with different required, optional
+A capability often has several uses ("export as a table / as a PDF", or an image API's "generate / decompose into layers") with different required, optional
 and forbidden fields. Instead of `allOf / if / then`, each use gets its **own flat schema** (a scenario), addressed as `capabilityId#scenario`:
 
 ```ts
-await executor.submit("image.seedream-5-pro#layers", { prompt: "…", image: "https://…" });
+await executor.submit("report.export#pdf", { report_id: "sales-2026-11", page_size: "A4" });
 ```
 
 ### Task lifecycle
@@ -192,8 +192,8 @@ See the [storage guide](https://github.com/maoxinxin-xd/async-exec/blob/main/doc
 `execution.driver` decides how a request goes out:
 
 - `http` (default): plain HTTP, with `sync` / `poll`, cancellation and an idempotency-key header
-- `cindy-media`: the media channel of the Cindy plugin host; gateway, credentials and billing are managed by the host
-- Custom: implement the `Driver` interface, name it `x-…`, register it via `createExecutor({ drivers: [myDriver] })`
+- Anything else: implement the `Driver` interface, name it `x-…`, ship it as its own package and register it via `createExecutor({ drivers: [myDriver] })`; the CLI loads it with `--driver <package>`.
+  Example: [async-exec-cindy](https://github.com/maoxinxin-xd/async-exec-cindy) provides `x-cindy-media` (calling models through the media channel of the Cindy plugin host)
 
 A driver only sends, receives and classifies. The task state machine, retries, reconciliation and error annotation stay in the SDK.
 
@@ -207,12 +207,12 @@ setValidatorEngine(precompiledEngine(validators)); // needed where CSP forbids e
 const executor = await createExecutor({ store: new MemoryStore() }, [capability]);
 ```
 
-The `/core` entry depends on no Node modules. The [Cindy plugin](https://github.com/maoxinxin-xd/async-exec/tree/main/apps/cindy-plugin) in this repository is a complete, real example.
+The `/core` entry depends on no Node modules. The Cindy plugin in [async-exec-cindy](https://github.com/maoxinxin-xd/async-exec-cindy) is a complete, real example.
 
 ## For AI agents
 
 ```ts
-const card = executor.describe("image.generate");
+const card = executor.describe("report.export");
 // card.inputSchema: a flat, strict JSON Schema usable directly as LLM tool parameters
 // card.example / card.rules / card.errors / card.verified: example, rules (who enforces them, evidence), error catalog, verification
 ```
@@ -224,12 +224,14 @@ On failure, `error.nextAction` and `error.hint` tell an agent whether to fix the
 The package ships an `async-exec` CLI for maintaining capability definitions (none of the commands touch the network or real secrets):
 
 ```bash
-npx async-exec new image.my-model            # scaffold a capability (the template passes validation; add --mode poll for job APIs)
+npx async-exec new report.export             # scaffold a capability (the template passes validation; add --mode poll for job APIs)
 npx async-exec validate                      # validate everything under ./capabilities: typos, templates, scenarios, examples, evidence…
-npx async-exec dry-run capabilities/image.my-model --input '{"prompt":"cat"}'   # show the exact request, without sending it
-npx async-exec describe capabilities/image.my-model   # the capability card an agent sees
+npx async-exec dry-run capabilities/report.export --input '{"text":"test"}'   # show the exact request, without sending it
+npx async-exec describe capabilities/report.export   # the capability card an agent sees
 npx async-exec build --check                 # are generated files (CAPABILITY.md…) up to date? good for CI
 ```
+
+When a capability uses a third-party driver, add `--driver <package>` to these commands (e.g. `--driver @miragari/async-exec-cindy`).
 
 It also ships an agent skill that teaches an agent how to add and maintain capabilities: what every field means, when to split
 scenarios, how to verify an upstream without spending money or leaking secrets, and what to check before committing (written in Chinese).
@@ -276,8 +278,16 @@ The detailed docs are written in Chinese:
 
 - [Capability definition spec](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/SCHEMA.md): fields, rules, error catalog, secrets, drivers, reconciliation
 - [Scenarios](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/SCENARIOS.md) · [Template language](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/TEMPLATE.md) · [Storage](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/STORES.md) · [Architecture](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/ARCHITECTURE.md)
-- [Real capability examples](https://github.com/maoxinxin-xd/async-exec/tree/main/capabilities): Seedream 5.0 pro (direct to Volcengine Ark / via the Cindy host) and the Seedance 2.5 family, with verification records
 - [Changelog](https://github.com/maoxinxin-xd/async-exec/blob/main/CHANGELOG.md)
+
+## Related repositories
+
+The SDK ships no domain-specific capabilities. Each application area is maintained and released on its own:
+
+| Repository | npm package | Contents |
+|---|---|---|
+| [aigc-capabilities](https://github.com/maoxinxin-xd/aigc-capabilities) | `@miragari/aigc-capabilities` | AIGC capability definitions calling each vendor's official API directly (Volcengine Ark Seedream, Seedance…), with rules, error catalogs and verification records |
+| [async-exec-cindy](https://github.com/maoxinxin-xd/async-exec-cindy) | `@miragari/async-exec-cindy` | The `x-cindy-media` driver for the Cindy plugin host, capabilities over that channel, and a Cindy plugin built on them |
 
 ## Limits
 
@@ -298,12 +308,12 @@ The detailed docs are written in Chinese:
 npm test                 # unit and integration tests (local mock upstream)
 npm run test:pg          # PgStore tests on a throwaway PostgreSQL (requires PostgreSQL installed locally)
 npm run check:portable   # the portable core must not pull in Node-only modules
-npm run test:apps        # build and test the apps in this repo (Cindy plugin)
-npm run cli -- validate  # run the CLI inside this repo
+npm run schema:check     # is the meta-schema in sync with src/meta-schema.ts?
+npm run cli -- --help    # run the CLI inside this repo
 npm run build
 ```
 
-Layout: `src/` the SDK · `capabilities/` capability definitions and verification records · `skills/` agent skill · `apps/cindy-plugin/` Cindy plugin (not published) · `docs/` docs · `schema/` meta-schema.
+Layout: `src/` the SDK · `skills/` agent skill · `docs/` docs · `schema/` meta-schema · `test/` tests (`test/fixtures/` holds neutral sample capabilities and a sample third-party driver).
 Agents working in this repository should read [AGENTS.md](https://github.com/maoxinxin-xd/async-exec/blob/main/AGENTS.md) first.
 
 ## License

@@ -14,8 +14,6 @@
   "include": [
     "src",
     "test",
-    "capabilities",
-    "scripts",
-    "archive"
+    "scripts"
   ]
 }

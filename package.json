@@ -1,6 +1,6 @@
 {
   "name": "@miragari/async-exec",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Schema 驱动的统一异步执行器：任何 API（同步或异步）提交即得 taskId，后台推进、可查询、可对账。Schema-driven async task executor SDK: submit to any API, get a taskId instantly, track it to completion.",
   "license": "MIT",
   "author": "maoxinxin-xd",
@@ -76,23 +76,16 @@
   "publishConfig": {
     "access": "public"
   },
-  "workspaces": [
-    "apps/*"
-  ],
   "scripts": {
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
     "build": "npm run clean && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
     "test:pg": "tsx scripts/test-pg.ts",
-    "test:apps": "npm run test --workspaces --if-present",
-    "typecheck:apps": "npm run typecheck --workspaces --if-present",
-    "app:cindy:build": "npm run build -w @async-exec/cindy-plugin",
     "check:portable": "tsx scripts/check-portable.ts",
-    "capabilities:build": "tsx scripts/build-capabilities.ts",
-    "capabilities:check": "tsx scripts/build-capabilities.ts --check",
-    "live:seedream-pro": "tsx scripts/live-seedream-pro.ts",
-    "prepublishOnly": "npm run typecheck && npm test && npm run check:portable && npm run capabilities:check && npm run build",
+    "schema:build": "tsx scripts/build-schema.ts",
+    "schema:check": "tsx scripts/build-schema.ts --check",
+    "prepublishOnly": "npm run typecheck && npm test && npm run check:portable && npm run schema:check && npm run build",
     "cli": "tsx src/bin.ts"
   },
   "dependencies": {

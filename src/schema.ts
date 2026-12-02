@@ -202,7 +202,7 @@ export function formatAjvErrors(errors: Validator["errors"]): string {
 
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 
-/** 未指定时使用的 driver 表：官方内置（http、cindy-media） */
+/** 未指定时使用的 driver 表：内置的 http */
 export const DEFAULT_DRIVERS: DriverRegistry = builtinRegistry();
 
 export function validateCapability(def: CapabilityDef, opts: { drivers?: DriverRegistry } = {}): CapabilityReport {

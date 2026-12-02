@@ -4,9 +4,10 @@
  */
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { renderCapabilityMarkdown } from "./docs.js";
-import { cindyMediaDriver } from "./drivers/cindy-media.js";
+import { taskError, type Driver, type DriverRegistry } from "./driver.js";
 import { builtinRegistry } from "./drivers/index.js";
 import { CapabilityError, ScenarioError } from "./errors.js";
 import { execOf } from "./execution.js";
@@ -17,6 +18,7 @@ import { MemoryStore } from "./memory-store.js";
 import { CAPABILITY_SCHEMA_URL } from "./meta-schema.js";
 import { addressOf } from "./scenario.js";
 import { validateCapability } from "./schema.js";
+import { render } from "./template.js";
 import { isTerminal, type CapabilityDef, type ConfigValue } from "./types.js";
 
 /** 用 TS / JS 写的定义源文件（默认导出一个能力定义） */
@@ -42,12 +44,14 @@ interface Args {
   _: string[];
   flags: Record<string, string | true>;
   config: Record<string, string>;
+  /** --driver：第三方 driver 模块（可重复） */
+  drivers: string[];
 }
 
 const BOOLEAN_FLAGS = new Set(["check", "json", "force", "ts", "help", "version"]);
 
 function parseArgs(argv: string[]): Args {
-  const a: Args = { _: [], flags: {}, config: {} };
+  const a: Args = { _: [], flags: {}, config: {}, drivers: [] };
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i]!;
     if (t === "-h") a.flags.help = true;
@@ -69,7 +73,8 @@ function parseArgs(argv: string[]): Args {
         const k = s.indexOf("=");
         if (k <= 0) throw new UsageError(`--config 的格式是 NAME=value，收到 "${s}"`);
         a.config[s.slice(0, k)] = s.slice(k + 1);
-      } else a.flags[name] = value;
+      } else if (name === "driver") a.drivers.push(String(value));
+      else a.flags[name] = value;
     } else a._.push(t);
   }
   return a;
@@ -156,6 +161,54 @@ function collectTargets(paths: string[], cwd: string): string[] {
   return out;
 }
 
+// ───────────────────────── 第三方 driver ─────────────────────────
+
+const looksLikeDriver = (v: unknown): v is Driver =>
+  !!v && typeof v === "object" && typeof (v as Driver).name === "string" && typeof (v as Driver).submit === "function" && typeof (v as Driver).validate === "function";
+
+/**
+ * 加载 --driver 指定的模块：包名（从当前目录解析）或文件路径。
+ * 模块的默认导出（或名为 driver 的导出）是一个 Driver，或返回 Driver 的无参工厂函数。
+ */
+export async function loadDrivers(specs: string[], cwd: string): Promise<Driver[]> {
+  const out: Driver[] = [];
+  for (const spec of specs) {
+    // 写成路径（./ ../ / 开头，或当前目录下确有此文件）按文件加载，否则按包名从当前目录解析
+    const isPath = /^(\.{1,2}[\\/]|\/|[A-Za-z]:[\\/])/.test(spec) || existsSync(resolve(cwd, spec));
+    let url: string;
+    try {
+      if (isPath && !existsSync(resolve(cwd, spec))) throw new Error(`文件不存在：${resolve(cwd, spec)}`);
+      url = pathToFileURL(isPath ? resolve(cwd, spec) : createRequire(join(cwd, "package.json")).resolve(spec)).href;
+    } catch (e) {
+      throw new UsageError(`找不到 driver 模块 "${spec}"：${(e as Error).message.split("\n")[0]}`);
+    }
+    let mod: Record<string, unknown>;
+    try {
+      mod = (await import(url)) as Record<string, unknown>;
+    } catch (e) {
+      throw new UsageError(`加载 driver 模块 "${spec}" 失败：${(e as Error).message.split("\n")[0]}`);
+    }
+    let d: unknown = mod.default ?? mod.driver;
+    if (typeof d === "function") d = (d as () => unknown)();
+    if (!looksLikeDriver(d)) throw new UsageError(`driver 模块 "${spec}" 的默认导出不是 Driver（或返回 Driver 的无参工厂函数）`);
+    out.push(d);
+  }
+  return out;
+}
+
+function registryWith(drivers: Driver[]): DriverRegistry {
+  const reg = new Map(builtinRegistry());
+  for (const d of drivers) reg.set(d.name, d);
+  return reg;
+}
+
+/** 能力用了没加载的第三方 driver 时，告诉作者怎么加载 */
+function driverHint(problems: string[]): string[] {
+  return problems.some((p) => /driver "x-[^"]*" is not supported/.test(p))
+    ? [...problems, "第三方 driver 需要用 --driver <包名或文件> 加载，例如 --driver @miragari/async-exec-cindy"]
+    : problems;
+}
+
 // ───────────────────────── 部署配置 ─────────────────────────
 
 /**
@@ -206,7 +259,8 @@ export interface ValidateResult {
   config: string[];
 }
 
-export async function validateTarget(target: string, opts: { root: string; config: Record<string, string> }): Promise<ValidateResult> {
+export async function validateTarget(target: string, opts: { root: string; config: Record<string, string>; drivers?: Driver[] }): Promise<ValidateResult> {
+  const drivers = opts.drivers ?? [];
   const r: ValidateResult = { file: target, ok: false, errors: [], warnings: [], suggestions: [], notes: [], scenarios: [], secrets: [], config: [] };
   let loaded: Loaded;
   try {
@@ -221,14 +275,14 @@ export async function validateTarget(target: string, opts: { root: string; confi
 
   // 1) 定义本身：元 Schema、模板、提取路径、场景、规则、错误目录
   try {
-    const report = validateCapability(def, { drivers: builtinRegistry() });
+    const report = validateCapability(def, { drivers: registryWith(drivers) });
     r.warnings.push(...report.warnings);
     r.scenarios = report.scenarios;
     r.secrets = report.secrets;
     r.config = report.config;
     if (!report.portable) r.notes.push("用了代码钩子（hooks）：不可移植，JSON 里不会包含它们");
   } catch (e) {
-    r.errors.push(...problemsOf(e));
+    r.errors.push(...driverHint(problemsOf(e)));
     return r;
   }
 
@@ -236,7 +290,7 @@ export async function validateTarget(target: string, opts: { root: string; confi
   const { config, placeholders } = configFor(def, opts.config);
   if (placeholders.length) r.notes.push(`校验示例时用了占位配置：${placeholders.join(", ")}（可用 --config NAME=value 提供）`);
   try {
-    new Executor({ store: new MemoryStore(), config, logger: () => {} }).register(def);
+    new Executor({ store: new MemoryStore(), config, drivers, logger: () => {} }).register(def);
   } catch (e) {
     r.errors.push(...problemsOf(e));
   }
@@ -275,8 +329,9 @@ function findTodos(v: unknown, path = "", out: string[] = []): string[] {
 
 async function cmdValidate(a: Args, io: CliIO): Promise<number> {
   const root = resolve(io.cwd, str(a, "root") ?? ".");
+  const drivers = await loadDrivers(a.drivers, io.cwd);
   const results: ValidateResult[] = [];
-  for (const t of collectTargets(a._, io.cwd)) results.push(await validateTarget(t, { root, config: a.config }));
+  for (const t of collectTargets(a._, io.cwd)) results.push(await validateTarget(t, { root, config: a.config, drivers }));
   if (a.flags.json) {
     io.out(JSON.stringify(results, null, 2));
   } else {
@@ -339,7 +394,9 @@ async function cmdDryRun(a: Args, io: CliIO): Promise<number> {
   const input = str(a, "input") !== undefined ? readJsonArg(str(a, "input")!, io.cwd) : def.scenarios?.[scenario ?? ""]?.example;
   if (input === undefined) throw new UsageError(`没有 --input，且${scenario ? `场景 ${scenario}` : "能力"}没有 example 可用`);
   const driver = execOf(def).driver;
-  if (driver !== "http" && driver !== "cindy-media") throw new UsageError(`dry-run 只支持内置 driver（http、cindy-media），这个能力用的是 ${driver}`);
+  const extra = await loadDrivers(a.drivers, io.cwd);
+  const real = registryWith(extra).get(driver);
+  if (!real) throw new UsageError(`这个能力用的是 driver "${driver}"，没有加载。用 --driver <包名或文件> 加载它`);
 
   const captured: unknown[] = [];
   const reply = { status: 400, body: '{"dryRun":true}' };
@@ -347,10 +404,22 @@ async function cmdDryRun(a: Args, io: CliIO): Promise<number> {
     captured.push({ method: init?.method ?? "GET", url: String(url), headers: { ...(init?.headers as Record<string, string>) }, body: init?.body });
     return new Response(reply.body, { status: reply.status, headers: { "content-type": "application/json" } });
   }) as typeof fetch;
-  const fakeSend = async (m: unknown) => {
-    captured.push(m);
-    return { ok: true, status: reply.status, contentType: "application/json", encoding: "utf8", body: reply.body };
-  };
+  // 非 http 的 driver：不调用它的 submit（可能有副作用），只把 execution.submit 按模板渲染出来
+  const preview: Driver[] =
+    driver === "http"
+      ? []
+      : [
+          {
+            name: real.name,
+            validate: (e, c) => real.validate(e, c),
+            templates: (e, l) => real.templates(e, l),
+            supportsCancel: () => false,
+            submit: async (execution, ctx) => {
+              captured.push(await render((execution as { submit?: unknown }).submit, ctx.template));
+              return { kind: "rejected", error: taskError("UPSTREAM_REJECTED", "dry-run", false), retry: false };
+            },
+          },
+        ];
   const { config, placeholders } = configFor(def, a.config);
   const ex = await createExecutor(
     {
@@ -358,7 +427,7 @@ async function cmdDryRun(a: Args, io: CliIO): Promise<number> {
       fetch: fakeFetch,
       secrets: (name) => `<secret:${name}>`,
       config,
-      drivers: [cindyMediaDriver({ send: fakeSend })],
+      drivers: [...extra.filter((d) => d.name !== driver), ...preview],
       logger: () => {},
     },
     [def],
@@ -395,7 +464,8 @@ async function cmdDryRun(a: Args, io: CliIO): Promise<number> {
       for (const [k, v] of Object.entries(req.headers)) io.out(`  ${k}: ${v}`);
       if (req.body !== undefined) io.out(bodyText(req.body).replace(/^/gm, "  "));
     } else {
-      io.out(`  cindy.send(${pretty(first).replace(/\n/g, "\n  ")})`);
+      io.out(`  交给 driver ${driver} 的 execution.submit（模板已渲染；driver 自己怎么发送不在预演范围内）：`);
+      io.out(pretty(first).replace(/^/gm, "  "));
     }
     if (def.completion.mode === "poll") io.out("\n轮询 / 取消请求要在拿到 remoteId 之后才会发出，这里不展示。");
     return 0;
@@ -409,7 +479,7 @@ async function cmdDryRun(a: Args, io: CliIO): Promise<number> {
 async function cmdDescribe(a: Args, io: CliIO): Promise<number> {
   if (a._.length !== 1) throw new UsageError("用法：async-exec describe <能力目录或文件> [--scenario 名称]");
   const { def } = await loadAt(resolve(io.cwd, a._[0]!));
-  const ex = new Executor({ store: new MemoryStore(), config: configFor(def, a.config).config, logger: () => {} });
+  const ex = new Executor({ store: new MemoryStore(), config: configFor(def, a.config).config, drivers: await loadDrivers(a.drivers, io.cwd), logger: () => {} });
   ex.register(def);
   const sc = str(a, "scenario");
   if (sc && !def.scenarios?.[sc]) throw new UsageError(`场景 "${sc}" 不存在，可选：${Object.keys(def.scenarios ?? {}).join(", ") || "（无场景）"}`);
@@ -424,8 +494,9 @@ async function cmdDescribe(a: Args, io: CliIO): Promise<number> {
  * 生成物：用 TS/JS 写定义时生成规范化的 capability.json；每个能力生成 CAPABILITY.md。
  * --check 只比对，不写入；有差异则退出码 1。
  */
-export async function buildDir(dir: string, opts: { check: boolean; io: CliIO }): Promise<{ drift: number; errors: number }> {
+export async function buildDir(dir: string, opts: { check: boolean; io: CliIO; drivers?: Driver[] }): Promise<{ drift: number; errors: number }> {
   const { io } = opts;
+  const registry = registryWith(opts.drivers ?? []);
   let drift = 0;
   let errors = 0;
   const emit = (file: string, content: string) => {
@@ -446,11 +517,11 @@ export async function buildDir(dir: string, opts: { check: boolean; io: CliIO })
     let def: CapabilityDef;
     try {
       def = mod ? await importModule(mod) : (await loadAt(capDir)).def;
-      validateCapability(def, { drivers: builtinRegistry() });
+      validateCapability(def, { drivers: registry });
     } catch (e) {
       errors++;
       io.out(`  ERROR   ${relative(io.cwd, capDir) || capDir}`);
-      for (const p of problemsOf(e)) io.out(`          ${p}`);
+      for (const p of driverHint(problemsOf(e))) io.out(`          ${p}`);
       continue;
     }
     if (mod) {
@@ -464,9 +535,9 @@ export async function buildDir(dir: string, opts: { check: boolean; io: CliIO })
 }
 
 async function cmdBuild(a: Args, io: CliIO): Promise<number> {
-  if (a._.length > 1) throw new UsageError("用法：async-exec build [能力目录，缺省 capabilities] [--check]");
+  if (a._.length > 1) throw new UsageError("用法：async-exec build [能力目录，缺省 capabilities] [--check] [--driver 模块]");
   const check = a.flags.check === true;
-  const { drift, errors } = await buildDir(a._[0] ?? "capabilities", { check, io });
+  const { drift, errors } = await buildDir(a._[0] ?? "capabilities", { check, io, drivers: await loadDrivers(a.drivers, io.cwd) });
   if (errors) io.err(`\n${errors} 个能力定义有错误，先运行 async-exec validate 查看详情`);
   if (check && drift) io.err(`\n${drift} 个生成文件过期了。运行：async-exec build`);
   return errors || (check && drift) ? 1 : 0;
@@ -476,7 +547,7 @@ async function cmdBuild(a: Args, io: CliIO): Promise<number> {
 
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
-export function scaffold(id: string, opts: { driver: "http" | "cindy-media"; mode: "sync" | "poll" }): Record<string, unknown> {
+export function scaffold(id: string, opts: { mode: "sync" | "poll" }): Record<string, unknown> {
   const base: Record<string, unknown> = {
     $schema: CAPABILITY_SCHEMA_URL,
     schemaVersion: 1,
@@ -488,19 +559,9 @@ export function scaffold(id: string, opts: { driver: "http" | "cindy-media"; mod
   };
   const input = {
     type: "object",
-    required: ["prompt"],
-    properties: { prompt: { type: "string", minLength: 1, description: "TODO：字段说明（给人和 Agent 看）" } },
+    required: ["text"],
+    properties: { text: { type: "string", minLength: 1, description: "TODO：字段说明（给人和 Agent 看）" } },
   };
-  if (opts.driver === "cindy-media") {
-    return {
-      ...base,
-      input,
-      output: { type: "object" },
-      execution: { driver: "cindy-media", submit: { operation: "image.generate", model: "TODO/model-id", body: "{{input}}" } },
-      completion: { mode: "sync", result: "$" },
-      policy: { idempotent: false, submitTimeoutMs: 180000, deadlineMs: 200000 },
-    };
-  }
   const auth = { Authorization: "Bearer {{secret.API_KEY}}" };
   const common = {
     ...base,
@@ -539,18 +600,16 @@ export function scaffold(id: string, opts: { driver: "http" | "cindy-media"; mod
 
 async function cmdNew(a: Args, io: CliIO): Promise<number> {
   const id = a._[0];
-  if (!id || a._.length !== 1) throw new UsageError("用法：async-exec new <能力 id> [--dir capabilities] [--driver http|cindy-media] [--mode sync|poll] [--ts] [--force]");
+  if (!id || a._.length !== 1) throw new UsageError("用法：async-exec new <能力 id> [--dir capabilities] [--mode sync|poll] [--ts] [--force]");
   if (!ID_RE.test(id)) throw new UsageError(`能力 id "${id}" 不合法：字母或数字开头，只能包含字母、数字和 . _ : -，最长 128`);
-  const driver = (str(a, "driver") ?? "http") as "http" | "cindy-media";
+  if (a.drivers.length) throw new UsageError("new 只生成 http 能力的模板；第三方 driver 的能力请参考该 driver 包的文档");
   const mode = (str(a, "mode") ?? "sync") as "sync" | "poll";
-  if (!["http", "cindy-media"].includes(driver)) throw new UsageError(`--driver 只能是 http 或 cindy-media`);
   if (!["sync", "poll"].includes(mode)) throw new UsageError(`--mode 只能是 sync 或 poll`);
-  if (driver === "cindy-media" && mode === "poll") throw new UsageError("cindy-media 目前只支持 sync");
   const dir = resolve(io.cwd, str(a, "dir") ?? "capabilities", id);
   if (existsSync(dir) && readdirSync(dir).length && !a.flags.force) throw new UsageError(`${relative(io.cwd, dir)} 已存在且不为空（--force 覆盖）`);
   mkdirSync(join(dir, "fixtures"), { recursive: true });
   writeFileSync(join(dir, "fixtures", ".gitkeep"), "");
-  const def = scaffold(id, { driver, mode });
+  const def = scaffold(id, { mode });
   const shown = relative(io.cwd, dir);
   if (a.flags.ts) {
     const { $schema: _s, ...rest } = def;
@@ -569,7 +628,7 @@ async function cmdNew(a: Args, io: CliIO): Promise<number> {
   io.out("下一步：");
   io.out(`  1. 按上游文档改写 TODO（字段、URL、结果路径），不确定的字段先不要加`);
   io.out(`  2. async-exec validate ${shown}`);
-  io.out(`  3. async-exec dry-run ${shown} --input '{"prompt":"测试"}'   # 看实际会发出的请求，不发送`);
+  io.out(`  3. async-exec dry-run ${shown} --input '{"text":"测试"}'   # 看实际会发出的请求，不发送`);
   io.out(`  4. 真实验证后补 rules / errors / verified，固件放 ${shown}/fixtures/（先脱敏）`);
   io.out(`  5. async-exec build ${dirname(shown) || "."}   # 生成 CAPABILITY.md${a.flags.ts ? " 和 capability.json" : ""}`);
   return 0;
@@ -608,10 +667,11 @@ export const HELP = `async-exec —— 能力定义的命令行工具（不发�
 
   new <id>                 新建能力目录（capability.json + fixtures/）
       --dir <目录>          缺省 capabilities
-      --driver http|cindy-media   --mode sync|poll   --ts（生成 capability.ts）   --force
+      --mode sync|poll   --ts（生成 capability.ts）   --force
   validate [路径...]        校验能力：元 Schema、模板、提取路径、场景、规则、错误目录、示例、证据路径
       --root <目录>         证据路径的基准目录，缺省当前目录
       --config NAME=value   部署配置（可重复）     --json   机器可读输出
+      --driver <包名|文件>   加载第三方 driver（可重复；validate / dry-run / describe / build 都支持）
   dry-run <路径>            预演：显示补全后的入参和将要发出的请求（不发送；密钥显示为占位符）
       --scenario <名称>     --input <JSON|@文件>（缺省用场景 example）   --config NAME=value
   describe <路径>           输出能力说明卡（Agent 看到的扁平 Schema、示例、规则、错误目录）
