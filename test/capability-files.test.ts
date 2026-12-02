@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { Ajv } from "ajv";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -202,7 +202,10 @@ describe("证据检查", () => {
 });
 
 describe("仓库里的能力：与生成物一致、证据真实、JSON 可直接用（漂移检查）", () => {
-  const dirs = readdirSync(join(ROOT, "capabilities")).filter((n) => statSync(join(ROOT, "capabilities", n)).isDirectory());
+  // 只有包含 capability.ts 的目录才是能力；capabilities/_shared 之类放的是共享代码
+  const dirs = readdirSync(join(ROOT, "capabilities")).filter(
+    (n) => statSync(join(ROOT, "capabilities", n)).isDirectory() && existsSync(join(ROOT, "capabilities", n, "capability.ts")),
+  );
   it("至少有一个能力目录", () => assert.ok(dirs.length >= 1));
   it("schema/capability.schema.json 与元 Schema 一致", () => {
     assert.equal(readFileSync(join(ROOT, "schema", "capability.schema.json"), "utf8"), renderMetaSchemaJson());

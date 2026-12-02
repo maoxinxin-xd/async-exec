@@ -556,7 +556,8 @@
       "properties": {
         "kind": {
           "enum": [
-            "pixelArea"
+            "pixelArea",
+            "count"
           ]
         },
         "field": {
@@ -579,6 +580,35 @@
           },
           "minItems": 2,
           "maxItems": 2
+        },
+        "where": {
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "minItems": 1
+              }
+            ]
+          }
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
         }
       }
     },

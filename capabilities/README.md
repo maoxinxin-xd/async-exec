@@ -6,6 +6,10 @@
 |---|---|---|
 | [`image.seedream-5-pro/`](image.seedream-5-pro/) | Seedream 5.0 pro（driver: http）：文生图 / 图生图 / 图层拆分 / 图生透明 | ✅ 已用真实调用验证 |
 | [`image.seedream-5-pro.cindy-media/`](image.seedream-5-pro.cindy-media/) | Seedream 5.0 pro（driver: cindy-media，只能在 Cindy 插件里用）：文生图 / 图生图 / 多图融合 | ✅ 文生图、单图生图经插件真实生成；多图融合未在该通道实测 |
+| [`video.seedance-2-5/`](video.seedance-2-5/) | Seedance 2.5（火山方舟直连）：文生 / 首帧 / 首尾帧 / 全模态参考 / 视频编辑 / 视频延长 | 🧪 按官方文档编写并用模拟上游测试，**尚未真实调用** |
+| [`video.seedance-2-5-flash/`](video.seedance-2-5-flash/) | Seedance 2.5 flash（火山方舟直连）：同上，素材上限与分辨率更低 | 🧪 同上 |
+
+`_shared/` 放共享代码（如 Seedance 2.5 两个变体的定义工厂），不是能力目录。
 
 ## 一个能力目录里有什么
 

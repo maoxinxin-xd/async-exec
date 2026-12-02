@@ -176,7 +176,21 @@ export interface PixelAreaCheck {
   max?: number; // 总像素上限（含）
   ratio?: [number, number]; // 宽/高 的范围（含）
 }
-export type CheckDef = PixelAreaCheck;
+/**
+ * count：数组字段里满足 where 条件的元素个数在 [min, max] 内（含端点）。用于“content 数组 + role”形式的接口，
+ * 例如“首尾帧场景必须恰好 1 张首帧、1 张尾帧”。where 按元素的顶层键比较：值相等，或值在给定列表里；不写 where 统计全部元素。
+ * 字段缺失或不是数组时按 0 个计。
+ */
+export interface CountCheck {
+  kind: "count";
+  field: string;
+  where?: Record<string, string | number | boolean | Array<string | number | boolean>>;
+  min?: number;
+  max?: number;
+  /** 报错里对这类元素的称呼，如 "首帧图片" */
+  label?: string;
+}
+export type CheckDef = PixelAreaCheck | CountCheck;
 
 /**
  * 场景：能力的一种用法。不用 allOf/if/then 描述“什么情况下哪些字段被禁用”，

@@ -2,6 +2,18 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/)，版本号遵循 [SemVer](https://semver.org/)（0.x 阶段次版本号可能包含不兼容变更）。
 
+## 未发布 / Unreleased
+
+### 新增 / Added
+
+- 内置检查 `count`：统计数组字段里满足条件的元素个数（`where` / `min` / `max` / `label`），用于 “content 数组 + role” 形式的接口（Seedance、MiniMax H3、万相 3.0 等）。
+- 能力 `video.seedance-2-5`、`video.seedance-2-5-flash`（火山方舟直连）：文生、首帧、首尾帧、全模态参考、视频编辑、视频延长 6 个场景；按官方文档编写，尚未真实调用验证。
+
+### 改进 / Changed
+
+- 检查失败的 `error.details[].keyword` 统一为 `check`（原来固定写 `pixelArea`）。
+- 入参校验报错更聚焦：`anyOf`（如 content 数组的元素形状）失败时按元素的 `type` 只报对应分支的错误，`const` 报错写出期望值。例如 role 写错只报 `/content/0/role must be "first_frame"`。
+
 ## 0.2.0 — 命令行与 Agent skill / CLI and agent skill
 
 ### 新增 / Added

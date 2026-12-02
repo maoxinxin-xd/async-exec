@@ -92,6 +92,16 @@ defineCapability({
 对 `宽x高` 形式的字符串检查总像素与宽高比（含端点）。不是 `宽x高` 的值（档位 `"1K"`、缺省）跳过，由 Schema 负责。
 Schema 校验先于检查：类型不对时只报 Schema 的错。注册时校验检查本身：未知 kind、字段不在本场景、`min > max`、非法 `ratio`、空检查都会拒绝。
 
+### 内置检查 `count`
+
+```ts
+{ kind: "count", field: "content", where?: { role: "first_frame" }, min?: number, max?: number, label?: "first-frame images" }
+```
+
+统计数组字段里满足 `where` 的元素个数（`where` 的值可以是单个值或候选列表，按元素顶层键比较；不写统计全部）。
+用于“content 数组 + role”形式的接口：例如首尾帧场景要求恰好 1 张首帧、1 张尾帧，参考场景限制参考图最多 30 张。
+字段缺失按 0 个计。注册时校验：字段必须是数组、`min`/`max` 为非负整数且至少一个、`where` 非空。
+
 ### 代码钩子（最后手段，**不可移植**）
 
 ```ts

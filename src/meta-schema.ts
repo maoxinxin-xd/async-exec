@@ -154,7 +154,15 @@ export const capabilityMetaSchema = {
       type: "object",
       required: ["kind"],
       additionalProperties: false,
-      properties: { kind: { enum: ["pixelArea"] }, field: str, min: { type: "number", minimum: 0 }, max: { type: "number", minimum: 0 }, ratio: { type: "array", items: { type: "number", exclusiveMinimum: 0 }, minItems: 2, maxItems: 2 } },
+      properties: {
+        kind: { enum: ["pixelArea", "count"] },
+        field: str,
+        min: { type: "number", minimum: 0 },
+        max: { type: "number", minimum: 0 },
+        ratio: { type: "array", items: { type: "number", exclusiveMinimum: 0 }, minItems: 2, maxItems: 2 },
+        where: { type: "object", additionalProperties: { anyOf: [scalar, { type: "array", items: scalar, minItems: 1 }] } },
+        label: str,
+      },
     },
     scenario: {
       type: "object",

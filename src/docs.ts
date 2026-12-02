@@ -56,7 +56,12 @@ export function renderCapabilityMarkdown(def: CapabilityDef): string {
       L.push("");
       if (pr.checks.length) {
         L.push("检查：", "");
-        for (const c of pr.checks) L.push(`- \`${c.kind}\` ${code(c.field)}：像素 ${c.min ?? 0}–${c.max ?? "∞"}${c.ratio ? `，宽高比 ${c.ratio[0]}–${c.ratio[1]}` : ""}`);
+        for (const c of pr.checks) {
+          if (c.kind === "count") {
+            const what = c.label ?? (c.where ? JSON.stringify(c.where) : "全部元素");
+            L.push(`- \`count\` ${code(c.field)}：${cell(what)} ${c.min ?? 0}–${c.max ?? "∞"} 个`);
+          } else L.push(`- \`${c.kind}\` ${code(c.field)}：像素 ${c.min ?? 0}–${c.max ?? "∞"}${c.ratio ? `，宽高比 ${c.ratio[0]}–${c.ratio[1]}` : ""}`);
+        }
         L.push("");
       }
       if (sc.example) L.push("示例：", "", "```json", JSON.stringify(sc.example, null, 2), "```", "");

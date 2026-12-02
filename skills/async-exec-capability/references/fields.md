@@ -174,16 +174,21 @@
 | `example` | 最小可用示例。**注册时按本场景完整校验**，写错直接拒绝注册。`dry-run` 缺省就用它 |
 | `x-…` | 场景级自定义字段，覆盖能力级同名键 |
 
-内置检查（写在 `checks` 数组里）：
+内置检查（写在 `checks` 数组里），`kind` 决定检查类型：
 
 | 字段 | 作用 |
 |---|---|
-| `kind` | 检查类型，目前只有 `pixelArea`：检查 `宽x高` 字符串的总像素与宽高比；不是 `宽x高` 形式的值（如档位 `1K`）跳过，交给 Schema |
-| `field` | 要检查的入参字段，如 `size` |
-| `min` / `max` | 总像素下限 / 上限（含端点） |
-| `ratio` | 宽 / 高 的范围 `[最小, 最大]`（含端点），如 `[0.0625, 16]` 表示 1/16 到 16 |
+| `kind` | `pixelArea`：检查 `宽x高` 字符串的总像素与宽高比，不是 `宽x高` 形式的值（如档位 `1K`）跳过，交给 Schema。`count`：统计数组字段里满足条件的元素个数 |
+| `field` | 要检查的入参字段，如 `size`（pixelArea）、`content`（count，必须是数组字段） |
+| `min` / `max` | pixelArea：总像素下限 / 上限；count：元素个数下限 / 上限（非负整数）。都含端点，至少写一个 |
+| `ratio` | 仅 pixelArea：宽 / 高 的范围 `[最小, 最大]`（含端点），如 `[0.0625, 16]` 表示 1/16 到 16 |
+| `where` | 仅 count：按元素的顶层键筛选，值相等或在列表里，如 `{ "role": "first_frame" }`、`{ "type": ["image_url", "video_url"] }`；不写统计全部元素 |
+| `label` | 仅 count：报错里对这类元素的称呼，如 `"first-frame images"`，报错形如 `content has 2 first-frame images; expected exactly 1` |
 
-例：`{ "kind": "pixelArea", "field": "size", "min": 921600, "max": 4624220, "ratio": [0.0625, 16] }`。
+例：`{ "kind": "pixelArea", "field": "size", "min": 921600, "max": 4624220, "ratio": [0.0625, 16] }`；
+`{ "kind": "count", "field": "content", "where": { "role": "first_frame" }, "min": 1, "max": 1, "label": "first-frame images" }`。
+
+**“content 数组 + role”形式的接口**（Seedance、MiniMax H3、万相 3.0 等）：输入直接用官方的 `content` 数组，元素形状用 `items: { anyOf: [...] }` 列出（每种形状显式写 `additionalProperties: false`，严格化不会深入 `anyOf`），各场景只允许该用法的 role，个数约束用 `count`。不要试图把它拆成扁平字段再用模板拼回数组——模板没有循环。参考 `capabilities/_shared/seedance-2-5.ts`。
 
 场景名用小写单词：`generate`、`edit`、`layers`、`rgba`。场景**不能**单独改执行方式、完成方式、策略、出参、版本和验证状态，这些是整个能力共用的。
 

@@ -121,11 +121,50 @@ export interface InputIssue {
  *  - 枚举列出合法值；缺必填说清哪个字段；
  *  - 根部未知字段说明它在哪些场景可用 / 由哪个场景自动设置 / “你是不是想写 …”。
  */
+type AjvError = NonNullable<Validator["errors"]>[number];
+
+/**
+ * anyOf 失败时 Ajv 会报出每个分支的全部错误，真正的原因被淹没（例如 content 元素里 role 写错，
+ * 却同时报“缺 text 字段”“多了 image_url 字段”）。这里按元素的 `type` 判别：
+ *  - 只有一个分支的 type 对得上 → 只保留该分支的错误；
+ *  - 没有分支对得上 → 只报“type 必须是以下之一”；
+ *  - 多个分支对得上（无法判别）→ 原样保留。
+ */
+function narrowAnyOf(errors: AjvError[]): AjvError[] {
+  let out = errors.slice();
+  for (const a of errors.filter((e) => e.keyword === "anyOf")) {
+    if (!out.includes(a)) continue;
+    const prefix = `${a.schemaPath}/`;
+    const inBranch = (e: AjvError) =>
+      e !== a && e.schemaPath.startsWith(prefix) && (e.instancePath === a.instancePath || e.instancePath.startsWith(`${a.instancePath}/`));
+    const byBranch = new Map<string, AjvError[]>();
+    for (const e of out) {
+      if (!inBranch(e)) continue;
+      const idx = e.schemaPath.slice(prefix.length).split("/")[0]!;
+      byBranch.set(idx, [...(byBranch.get(idx) ?? []), e]);
+    }
+    const typePath = `${a.instancePath}/type`;
+    const typeMismatch = (es: AjvError[]) => es.some((e) => e.instancePath === typePath && (e.keyword === "const" || e.keyword === "enum"));
+    const candidates = [...byBranch.values()].filter((es) => !typeMismatch(es));
+    let keep: AjvError[];
+    if (candidates.length === 1) keep = candidates[0]!;
+    else if (candidates.length === 0) {
+      const allowed = [...new Set([...byBranch.values()].flat().filter((e) => e.instancePath === typePath).flatMap((e) => (e.keyword === "const" ? [(e.params as any).allowedValue] : ((e.params as any).allowedValues as unknown[]) ?? [])))];
+      if (!allowed.length) continue;
+      keep = [{ ...a, keyword: "enum", instancePath: typePath, params: { allowedValues: allowed } } as AjvError];
+    } else continue;
+    const at = out.indexOf(a);
+    const rest = out.filter((e) => e !== a && !inBranch(e));
+    out = [...rest.slice(0, at), ...keep, ...rest.slice(at)];
+  }
+  return out;
+}
+
 export function explainInputErrors(errors: Validator["errors"], def: CapabilityDef, scenario?: string): InputIssue[] {
   const own = visibleFields(def, scenario);
   const out: InputIssue[] = [];
   const seen = new Set<string>();
-  for (const e of errors ?? []) {
+  for (const e of narrowAnyOf(errors ?? [])) {
     let issue: InputIssue;
     const path = e.instancePath;
     const where = path || "(root)";
@@ -138,6 +177,9 @@ export function explainInputErrors(errors: Validator["errors"], def: CapabilityD
     } else if (e.keyword === "enum") {
       const allowed = (e.params as any).allowedValues as unknown[];
       issue = { path, keyword: e.keyword, allowed, message: `${where} must be one of: ${allowed.map((v) => JSON.stringify(v)).join(", ")}` };
+    } else if (e.keyword === "const") {
+      const allowed = [(e.params as any).allowedValue];
+      issue = { path, keyword: e.keyword, allowed, message: `${where} must be ${JSON.stringify(allowed[0])}` };
     } else {
       issue = { path, keyword: e.keyword, message: `${where} ${e.message ?? "is invalid"}` };
     }
@@ -378,11 +420,20 @@ function checkScenarios(def: CapabilityDef, p: string[]): void {
       }
       for (const [i, c] of pr.checks.entries()) {
         const cat = `${at}.checks[${i}]`;
-        if (!isPlainObject(c) || c.kind !== "pixelArea") {
-          p.push(`${cat}: unknown check kind ${JSON.stringify((c as any)?.kind)} (supported: "pixelArea")`);
+        if (!isPlainObject(c) || (c.kind !== "pixelArea" && c.kind !== "count")) {
+          p.push(`${cat}: unknown check kind ${JSON.stringify((c as any)?.kind)} (supported: "pixelArea", "count")`);
           continue;
         }
         if (typeof c.field !== "string" || !(c.field in props)) p.push(`${cat}.field: "${String(c.field)}" is not a field of this scenario`);
+        if (c.kind === "count") {
+          for (const k of ["min", "max"] as const) if (c[k] !== undefined && !(Number.isInteger(c[k]) && c[k]! >= 0)) p.push(`${cat}.${k} must be a non-negative integer`);
+          if (c.min !== undefined && c.max !== undefined && c.min > c.max) p.push(`${cat}: min is greater than max`);
+          if (c.min === undefined && c.max === undefined) p.push(`${cat}: count needs at least one of min, max`);
+          if (c.where !== undefined && (!isPlainObject(c.where) || !Object.keys(c.where).length)) p.push(`${cat}.where must be a non-empty object (item key → value or list of values)`);
+          const f = props[c.field] as Record<string, unknown> | undefined;
+          if (f && f.type !== undefined && f.type !== "array" && !(Array.isArray(f.type) && f.type.includes("array"))) p.push(`${cat}.field: "${c.field}" is not an array field`);
+          continue;
+        }
         for (const k of ["min", "max"] as const) if (c[k] !== undefined && !(typeof c[k] === "number" && c[k]! >= 0)) p.push(`${cat}.${k} must be a non-negative number`);
         if (c.min !== undefined && c.max !== undefined && c.min > c.max) p.push(`${cat}: min is greater than max`);
         if (c.ratio !== undefined && !(Array.isArray(c.ratio) && c.ratio.length === 2 && c.ratio[0] > 0 && c.ratio[0] <= c.ratio[1])) p.push(`${cat}.ratio must be [min, max] with 0 < min <= max`);

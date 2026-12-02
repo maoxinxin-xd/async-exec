@@ -4,7 +4,7 @@ import Database from "better-sqlite3";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CapabilityError, Executor, ScenarioError, CapabilityNotFoundError, createExecutor, type CapabilityDef, type ExecutorOptions } from "../src/index.js";
+import { CapabilityError, Executor, ScenarioError, CapabilityNotFoundError, createExecutor, type CapabilityDef, type CheckDef, type ExecutorOptions } from "../src/index.js";
 import { parseAddress, project, runChecks } from "../src/internal.js";
 import { SqliteStore } from "../src/sqlite.js";
 
@@ -497,6 +497,64 @@ describe("场景：SQLite 存储与旧库迁移", () => {
       s2.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("场景：内置检查 count（content 数组 + role）", () => {
+  const checks: CheckDef[] = [
+    { kind: "count" as const, field: "content", where: { role: "first_frame" }, min: 1, max: 1, label: "first-frame images" },
+    { kind: "count" as const, field: "content", where: { type: ["image_url", "video_url"] }, max: 2 },
+    { kind: "count" as const, field: "content", where: { type: "text" }, max: 1 },
+  ];
+  const img = (role: string) => ({ type: "image_url", image_url: { url: "https://x.example/a.png" }, role });
+
+  it("按 where 计数：值相等或在列表里；不符合时说明有几个、期望几个", () => {
+    assert.deepEqual(runChecks(checks, { content: [{ type: "text", text: "x" }, img("first_frame")] }), []);
+    assert.deepEqual(runChecks(checks, { content: [img("first_frame"), img("first_frame")] }), ["content has 2 first-frame images; expected exactly 1"]);
+    assert.deepEqual(runChecks(checks, { content: [{ type: "text", text: "x" }] }), ["content has 0 first-frame images; expected exactly 1"]);
+    assert.match(runChecks(checks, { content: [img("first_frame"), img("x"), img("y")] }).join("\n"), /3 items matching \{"type":\["image_url","video_url"\]\}; expected at most 2/);
+    assert.match(runChecks(checks, { content: [img("first_frame"), { type: "text" }, { type: "text" }] }).join("\n"), /2 items matching \{"type":"text"\}; expected at most 1/);
+  });
+
+  it("字段缺失或不是数组按 0 个计；非对象元素不计", () => {
+    assert.deepEqual(runChecks(checks.slice(0, 1), {}), ["content has 0 first-frame images; expected exactly 1"]);
+    assert.deepEqual(runChecks(checks.slice(0, 1), { content: ["first_frame", null, img("first_frame")] }), []);
+  });
+
+  const capWith = (scenarioChecks: unknown[], contentSchema: Record<string, unknown> = { type: "array", items: { type: "object", additionalProperties: true } }) =>
+    ({
+      id: "t.count",
+      input: { type: "object", properties: { content: contentSchema, n: { type: "integer" } } },
+      scenarios: { s: { checks: scenarioChecks } },
+      http: { submit: { method: "POST", url: "https://x.example", body: "{{input}}" } },
+      completion: { mode: "sync" },
+    }) as unknown as CapabilityDef;
+
+  it("注册时校验：字段必须是数组；min/max 是非负整数且至少一个；where 非空；未知 kind 列出支持的种类", () => {
+    const reg = (c: unknown[], schema?: Record<string, unknown>) => () => new Executor({ store: new SqliteStore(":memory:") }).register(capWith(c, schema));
+    assert.doesNotThrow(reg([{ kind: "count", field: "content", where: { role: "a" }, max: 1 }]));
+    assert.throws(reg([{ kind: "count", field: "n", max: 1 }]), /"n" is not an array field/);
+    assert.throws(reg([{ kind: "count", field: "content" }]), /count needs at least one of min, max/);
+    assert.throws(reg([{ kind: "count", field: "content", min: 1.5 }]), /min must be a non-negative integer/);
+    assert.throws(reg([{ kind: "count", field: "content", min: 3, max: 1 }]), /min is greater than max/);
+    assert.throws(reg([{ kind: "count", field: "content", where: {}, max: 1 }]), /where must be a non-empty object/);
+    assert.throws(reg([{ kind: "nope", field: "content" }]), /supported: "pixelArea", "count"/);
+  });
+
+  it("运行时：违反 count 的入参是 failed/VALIDATION，不发请求，details 指出检查", async () => {
+    const ex = await createExecutor({ store: new SqliteStore(":memory:"), fetch: async () => assert.fail("must not send") }, [
+      capWith([{ kind: "count", field: "content", where: { role: "first_frame" }, min: 1, max: 1, label: "first-frame images" }]),
+    ]);
+    try {
+      const { taskId } = await ex.submit("t.count#s", { content: [] });
+      const t = (await ex.get(taskId))!;
+      assert.equal(t.status, "failed");
+      assert.equal(t.error!.code, "VALIDATION");
+      assert.match(t.error!.message, /content has 0 first-frame images; expected exactly 1/);
+      assert.equal((t.error!.details as any)[0].keyword, "check");
+    } finally {
+      ex.stop();
     }
   });
 });

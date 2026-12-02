@@ -63,6 +63,25 @@ const WXH = /^(\d+)x(\d+)$/;
 export function runChecks(checks: CheckDef[], input: Record<string, unknown>): string[] {
   const issues: string[] = [];
   for (const c of checks) {
+    if (c.kind === "count") {
+      const arr = Array.isArray(input[c.field]) ? (input[c.field] as unknown[]) : [];
+      const where = Object.entries(c.where ?? {});
+      const n = arr.filter(
+        (it) =>
+          it !== null &&
+          typeof it === "object" &&
+          where.every(([k, want]) => {
+            const got = (it as Record<string, unknown>)[k];
+            return Array.isArray(want) ? want.includes(got as never) : got === want;
+          }),
+      ).length;
+      if ((c.min !== undefined && n < c.min) || (c.max !== undefined && n > c.max)) {
+        const what = c.label ?? (where.length ? `items matching ${JSON.stringify(c.where)}` : "items");
+        const want = c.min === c.max ? `exactly ${c.min}` : c.max === undefined ? `at least ${c.min}` : c.min === undefined || c.min === 0 ? `at most ${c.max}` : `${c.min}–${c.max}`;
+        issues.push(`${c.field} has ${n} ${what}; expected ${want}`);
+      }
+      continue;
+    }
     if (c.kind === "pixelArea") {
       const v = input[c.field];
       const m = typeof v === "string" ? WXH.exec(v) : null;

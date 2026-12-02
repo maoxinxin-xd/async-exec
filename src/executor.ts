@@ -559,7 +559,7 @@ export class Executor extends Emitter {
     }
     const checkIssues = runChecks(pr.checks, input);
     if (checkIssues.length) {
-      return { ok: false, raw, error: mkErr("VALIDATION", checkIssues.join("; "), false, { details: checkIssues.map((message) => ({ path: "", keyword: "pixelArea", message })) }) };
+      return { ok: false, raw, error: mkErr("VALIDATION", checkIssues.join("; "), false, { details: checkIssues.map((message) => ({ path: "", keyword: "check", message })) }) };
     }
     return { ok: true, input };
   }
