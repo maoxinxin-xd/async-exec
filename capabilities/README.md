@@ -5,7 +5,7 @@
 | 目录 | 能力 | 状态 |
 |---|---|---|
 | [`image.seedream-5-pro/`](image.seedream-5-pro/) | Seedream 5.0 pro（driver: http）：文生图 / 图生图 / 图层拆分 / 图生透明 | ✅ 已用真实调用验证 |
-| [`image.seedream-5-pro.cindy-media/`](image.seedream-5-pro.cindy-media/) | Seedream 5.0 pro（driver: cindy-media，只能在 Cindy 插件里用）：文生图 / 图生图 / 多图融合 | ✅ 文生图经插件真实生成；图生图、多图融合未在该通道实测 |
+| [`image.seedream-5-pro.cindy-media/`](image.seedream-5-pro.cindy-media/) | Seedream 5.0 pro（driver: cindy-media，只能在 Cindy 插件里用）：文生图 / 图生图 / 多图融合 | ✅ 文生图、单图生图经插件真实生成；多图融合未在该通道实测 |
 
 ## 一个能力目录里有什么
 

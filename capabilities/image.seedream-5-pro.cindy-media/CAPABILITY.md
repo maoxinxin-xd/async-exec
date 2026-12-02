@@ -10,7 +10,7 @@ Seedream 5.0 pro，经 Cindy 插件宿主的媒体直调：文生图、单图生
 
 | 地址 | 说明 | 何时用 | 必填 | 固定值 |
 |---|---|---|---|---|
-| `image.seedream-5-pro.cindy-media#generate` | 文生图、单图生图、多图（最多 10 张）融合。 | 需要用当前 Cindy 账号额度生成图片时用；不需要自己管网关地址和密钥。图层拆分 / 透明背景在这条通道上不可用。 | `prompt` | — |
+| `image.seedream-5-pro.cindy-media#generate` | 文生图、单图生图、多图（最多 10 张）融合。 | 需要用当前 Cindy 账号额度生成图片时用；不需要自己管网关地址和密钥。图层拆分 / 透明背景在这条通道上不可用。耗时：文生图约 20 秒，带参考图约 1 分钟。 | `prompt` | — |
 
 ### generate
 
@@ -69,11 +69,12 @@ Seedream 5.0 pro，经 Cindy 插件宿主的媒体直调：文生图、单图生
 
 最近验证：**2026-12-02**
 
-在 Cindy 0.1.155 上经插件 async-exec-seedream 真实生成一次（文生图 1K，约 18 秒）；字段边界经 4 次不计费探针确认。图生图、多图融合未在本通道实测。
+在 Cindy 0.1.155 上经插件 async-exec-seedream 真实生成：文生图 1K 约 18 秒；单图生图（公网 URL 参考图）1K 约 59 秒，usage.input_images=1，用量与文生图相同。字段边界经 4 次不计费探针确认。多图融合未在本通道实测。
 
 证据：
 
 - `capabilities/image.seedream-5-pro.cindy-media/fixtures/text2image.json`
+- `capabilities/image.seedream-5-pro.cindy-media/fixtures/image2image.json`
 - `capabilities/image.seedream-5-pro.cindy-media/fixtures/probes.json`
 - `examples/cindy-plugin-seedream/smoke.mjs`
 - `test/cindy-media.test.ts`

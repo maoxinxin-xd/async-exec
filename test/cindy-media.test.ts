@@ -164,6 +164,25 @@ describe("cindy-media driver：Seedream 5 pro 能力", () => {
       assert.equal(sent.length, 1);
     }
   });
+  it("请求在途时状态仍是 pending，但 submitting=true 且有 startedAt；完成后 submitting=false", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    reply = async () => {
+      await gate;
+      return ok(200, fx("text2image"));
+    };
+    const ex = await mk();
+    const { taskId } = await ex.submit(ADDR, { prompt: "x" });
+    for (let i = 0; i < 50 && sent.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
+    const mid = (await ex.get(taskId))!;
+    assert.equal(mid.status, "pending");
+    assert.equal(mid.submitting, true);
+    assert.equal(typeof mid.startedAt, "number");
+    release();
+    const t = (await ex.wait(taskId, { timeoutMs: 3000 }))!;
+    assert.equal(t.status, "succeeded");
+    assert.equal(t.submitting, false);
+  });
   it("上游 5xx：不幂等 → unknown，带 outcome-unknown 提示", async () => {
     reply = () => ok(502, { error: "bad gateway" });
     const t = await run({ prompt: "x" });

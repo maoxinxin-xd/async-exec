@@ -45,6 +45,12 @@ function view(t: Task) {
     taskId: t.id,
     status: t.status,
     done: isTerminal(t.status),
+    ...(isTerminal(t.status)
+      ? {}
+      : {
+          phase: t.submitting ? "waiting_upstream" : "queued",
+          waitedSeconds: Math.round((Date.now() - (t.startedAt ?? t.createdAt)) / 1000),
+        }),
     scenario: t.scenario,
     ...(r
       ? {

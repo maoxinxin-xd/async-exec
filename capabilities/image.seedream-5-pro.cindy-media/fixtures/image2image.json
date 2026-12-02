@@ -1,0 +1,18 @@
+{
+  "model": "doubao-seedream-5-0-pro-260628",
+  "created": 1796192536,
+  "data": [
+    {
+      "url": "https://cdn.example.com/image.jpeg",
+      "size": "1248x832",
+      "output_format": "jpeg",
+      "background": "opaque"
+    }
+  ],
+  "usage": {
+    "input_images": 1,
+    "generated_images": 1,
+    "output_tokens": 4056,
+    "total_tokens": 4056
+  }
+}

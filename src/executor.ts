@@ -116,6 +116,8 @@ export function toPublic(r: TaskRecord): Task {
     error: r.error,
     remoteCancelled: r.remoteCancelled,
     resolution: r.resolution,
+    submitting: r.submitting && !isTerminal(r.status),
+    startedAt: r.startedAt,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
     finishedAt: r.finishedAt,

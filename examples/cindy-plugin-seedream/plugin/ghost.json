@@ -16,7 +16,7 @@
   "tools": [
     {
       "name": "seedream_generate",
-      "description": "文生图、单图生图、多图（最多 10 张）融合。 经 Cindy 媒体直调（当前账号额度，会计费）。提交后立即返回 taskId，生成在后台进行；用 seedream_task 查询结果。参数不合法时任务直接是 failed（error.nextAction=fix_input），不会发请求。需要用当前 Cindy 账号额度生成图片时用；不需要自己管网关地址和密钥。图层拆分 / 透明背景在这条通道上不可用。",
+      "description": "文生图、单图生图、多图（最多 10 张）融合。 经 Cindy 媒体直调（当前账号额度，会计费）。提交后立即返回 taskId，生成在后台进行；用 seedream_task 查询结果。参数不合法时任务直接是 failed（error.nextAction=fix_input），不会发请求。需要用当前 Cindy 账号额度生成图片时用；不需要自己管网关地址和密钥。图层拆分 / 透明背景在这条通道上不可用。耗时：文生图约 20 秒，带参考图约 1 分钟。",
       "parameters": {
         "type": "object",
         "properties": {

@@ -51,6 +51,8 @@ const task = await ex.wait(taskId, { timeoutMs: 30_000 }); // 或自己轮询 ex
 
 `unknown` = 提交请求可能已被上游接受但结果不明。**绝不自动重发**（生成类接口通常收费）。
 
+同步模式下请求在途时状态仍是 `pending`；用任务上的 `submitting`（已发出、在等上游）和 `startedAt` 区分“排队中”和“等上游”。
+
 ## 已定的行为
 
 | 主题 | 规则 |
@@ -124,7 +126,7 @@ SDK 不用 `allOf / if / then`，而是让每种用法拥有自己的**扁平 Sc
 ## 能力 Schema
 
 `capabilities/` 下是真实能力的定义与验证记录，可作为写新能力的参照：一个能力一个目录，`capability.json` 是权威定义（纯数据，也可写 YAML），
-`CAPABILITY.md` 由定义生成，`fixtures/` 是真实响应固件。目前有 `image.seedream-5-pro`（http 直连网关；✅ 真实调用验证：文生图、图生图、图层拆分、RGBA）和 `image.seedream-5-pro.cindy-media`（经 Cindy 插件宿主；✅ 经验证插件真实生成，字段边界经不计费探针确认）。两者同源但各自独立维护。
+`CAPABILITY.md` 由定义生成，`fixtures/` 是真实响应固件。目前有 `image.seedream-5-pro`（http 直连网关；✅ 真实调用验证：文生图、图生图、图层拆分、RGBA）和 `image.seedream-5-pro.cindy-media`（经 Cindy 插件宿主；✅ 文生图、单图生图经验证插件真实生成，字段边界经不计费探针确认）。两者同源但各自独立维护。
 约定与新增流程见 [capabilities/README.md](capabilities/README.md)。
 
 ## 在插件沙箱里运行
@@ -136,7 +138,7 @@ SDK 不用 `allOf / if / then`，而是让每种用法拥有自己的**扁平 Sc
 ## 开发
 
 ```
-npm test        # 342 个用例，使用本地 mock 厂商（test/mock-vendor.ts）与模拟宿主
+npm test        # 343 个用例，使用本地 mock 厂商（test/mock-vendor.ts）与模拟宿主
 npm run check:portable   # 可移植核心不得引入 Node 专属模块
 npm run build
 ```

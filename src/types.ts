@@ -76,6 +76,13 @@ export interface Task {
   remoteCancelled?: boolean;
   /** 若该任务曾是 `unknown` 并经人工/外部核对后被 resolve()，这里记录结论与审计信息 */
   resolution?: Resolution;
+  /**
+   * true = 提交请求已发出、正在等上游答复（同步模式下这段时间状态仍是 pending）。
+   * 用来区分“还在排队”和“已经在等上游”。终态时为 false。
+   */
+  submitting: boolean;
+  /** 第一次发出提交请求的时间；还在排队时没有 */
+  startedAt?: number;
   createdAt: number;
   updatedAt: number;
   finishedAt?: number;
