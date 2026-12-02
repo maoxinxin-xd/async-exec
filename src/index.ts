@@ -7,3 +7,7 @@ export { CapabilityError, CapabilityNotFoundError, ScenarioError, TemplateError,
 export { parseAddress, addressOf, project, runChecks } from "./scenario.js";
 export { isTerminal, TERMINAL_STATUSES } from "./types.js";
 export type * from "./types.js";
+export { parseCapability, loadCapability, loadCapabilityDir, checkEvidence, exportCapability, CAPABILITY_FILE_NAMES, type LoadedCapability, type CapabilityFormat } from "./loader.js";
+export { capabilityMetaSchema, CAPABILITY_SCHEMA_URL, validateMeta } from "./meta-schema.js";
+export { renderCapabilityMarkdown, renderMetaSchemaJson } from "./docs.js";
+export { matchErrorRule, annotate, defaultNextAction, normalizeRules, NEXT_ACTIONS } from "./catalog.js";

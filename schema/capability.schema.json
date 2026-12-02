@@ -1,0 +1,655 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/maoxinxin-xd/async-exec/main/schema/capability.schema.json",
+  "title": "async-exec capability definition",
+  "description": "Portable, pure-data definition of a capability for async-exec. Keys starting with `x-` are free for developers.",
+  "type": "object",
+  "required": [
+    "id",
+    "input",
+    "http",
+    "completion"
+  ],
+  "additionalProperties": false,
+  "patternProperties": {
+    "^x-": {}
+  },
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schemaVersion": {
+      "enum": [
+        1
+      ],
+      "description": "Definition format version."
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "enum": [
+        "stable",
+        "experimental",
+        "deprecated"
+      ]
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9._-]{0,39}$"
+      },
+      "uniqueItems": true
+    },
+    "description": {
+      "type": "string"
+    },
+    "config": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/configDecl"
+      }
+    },
+    "input": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "object"
+          ]
+        }
+      },
+      "description": "JSON Schema of the (shared) input; root must be type object."
+    },
+    "scenarios": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/scenario"
+      }
+    },
+    "intentMap": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object"
+        }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "type": "string",
+            "minLength": 1
+          },
+          {
+            "$ref": "#/definitions/rule"
+          }
+        ]
+      }
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/errorRule"
+      }
+    },
+    "verified": {
+      "$ref": "#/definitions/verified"
+    },
+    "http": {
+      "type": "object",
+      "required": [
+        "submit"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "submit": {
+          "$ref": "#/definitions/httpRequest"
+        },
+        "poll": {
+          "$ref": "#/definitions/poll"
+        },
+        "cancel": {
+          "$ref": "#/definitions/httpRequest"
+        }
+      }
+    },
+    "completion": {
+      "$ref": "#/definitions/completion"
+    },
+    "output": {
+      "type": "object",
+      "description": "JSON Schema of the task result (after completion.result shaping)."
+    },
+    "policy": {
+      "$ref": "#/definitions/policy"
+    }
+  },
+  "definitions": {
+    "httpRequest": {
+      "type": "object",
+      "required": [
+        "method",
+        "url"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "method": {
+          "enum": [
+            "GET",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ]
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "query": {
+          "type": "object"
+        },
+        "body": {}
+      }
+    },
+    "poll": {
+      "type": "object",
+      "required": [
+        "method",
+        "url"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "method": {
+          "enum": [
+            "GET",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ]
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "query": {
+          "type": "object"
+        },
+        "body": {},
+        "intervalMs": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "backoff": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "maxIntervalMs": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "completion": {
+      "type": "object",
+      "required": [
+        "mode"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": [
+            "sync",
+            "poll"
+          ]
+        },
+        "remoteId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "object",
+          "required": [
+            "path",
+            "map"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "map": {
+              "type": "object",
+              "additionalProperties": {
+                "enum": [
+                  "running",
+                  "succeeded",
+                  "failed"
+                ]
+              }
+            },
+            "default": {
+              "enum": [
+                "running",
+                "succeeded",
+                "failed"
+              ]
+            }
+          }
+        },
+        "result": {
+          "description": "A deterministic path, or a map { field: path | { const } } to shape the task result.",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "const"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "const": {}
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "error": {
+          "type": "string"
+        },
+        "progress": {
+          "type": "string"
+        }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "submitTimeoutMs": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "pollTimeoutMs": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "cancelTimeoutMs": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "deadlineMs": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "idempotent": {
+          "type": "boolean"
+        },
+        "idempotencyKeyHeader": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rejectOn5xx": {
+          "type": "boolean"
+        },
+        "maxSubmitAttempts": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "retryBaseMs": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "retryMaxMs": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "maxPollFailures": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "concurrency": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "configDecl": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "string",
+            "number",
+            "boolean"
+          ]
+        },
+        "default": {
+          "type": [
+            "string",
+            "number",
+            "boolean"
+          ]
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string"
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "enum": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        }
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "pixelArea"
+          ]
+        },
+        "field": {
+          "type": "string",
+          "minLength": 1
+        },
+        "min": {
+          "type": "number",
+          "minimum": 0
+        },
+        "max": {
+          "type": "number",
+          "minimum": 0
+        },
+        "ratio": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      }
+    },
+    "scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "properties": {
+        "summary": {
+          "type": "string"
+        },
+        "when": {
+          "type": "string"
+        },
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "properties": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "omit": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "fixed": {
+          "type": "object"
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/check"
+          }
+        },
+        "example": {
+          "type": "object"
+        }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "scenarios": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "enforcedBy": {
+          "enum": [
+            "sdk",
+            "gateway",
+            "upstream",
+            "none"
+          ]
+        },
+        "verified": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "errorRule": {
+      "type": "object",
+      "required": [
+        "match",
+        "hint"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "match": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 100,
+                  "maximum": 599
+                },
+                {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "integer",
+                    "minimum": 100,
+                    "maximum": 599
+                  }
+                }
+              ]
+            },
+            "contains": {
+              "type": "string",
+              "minLength": 1
+            },
+            "regex": {
+              "type": "string",
+              "minLength": 1
+            },
+            "json": {
+              "type": "object",
+              "required": [
+                "path",
+                "equals"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "equals": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "scenarios": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "hint": {
+          "type": "string",
+          "minLength": 1
+        },
+        "nextAction": {
+          "enum": [
+            "fix_input",
+            "retry",
+            "wait",
+            "ask_user",
+            "abort"
+          ]
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      }
+    },
+    "verified": {
+      "type": "object",
+      "required": [
+        "date"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

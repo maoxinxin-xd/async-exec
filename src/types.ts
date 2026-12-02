@@ -32,9 +32,23 @@ export type ErrorCode =
   | "TIMEOUT"
   | "OUTCOME_UNKNOWN";
 
+/** 给调用方（人或 agent）的“下一步该做什么”建议。SDK 不据此改变任何自动行为，只是说明。 */
+export type NextAction =
+  | "fix_input" // 入参有问题：改了再提交
+  | "retry" // 暂时性问题：可以重新提交一个新任务
+  | "wait" // 限流等：等一会儿再试
+  | "ask_user" // 需要人介入：密钥/配置/结果不明等，不要自动重试
+  | "abort"; // 重试没有意义
+
 export interface TaskError {
   code: ErrorCode;
   message: string;
+  /** 下一步建议；每个错误都有默认值，错误目录（errors）可以覆盖 */
+  nextAction?: NextAction;
+  /** 错误目录里匹配到的说明，给人和 agent 读 */
+  hint?: string;
+  /** 匹配到的错误目录条目 id */
+  rule?: string;
   /** 调用方重新提交一个新任务是否有意义（SDK 自己不会再重试了） */
   retryable: boolean;
   /** 上游是否确认接单：true=已接，false=确定没接，"unknown"=不清楚 */
@@ -94,8 +108,8 @@ export interface CompletionDef {
     /** 遇到 map 里没有的值时的处理；缺省则判 RESULT_INVALID */
     default?: "running" | "succeeded" | "failed";
   };
-  /** 结果提取路径；缺省取整个响应体 */
-  result?: string;
+  /** 结果提取路径，或字段映射；缺省取整个响应体 */
+  result?: string | ResultMap;
   /** 远端失败时的错误信息路径 */
   error?: string;
   /** 进度路径，值需在 0..1 */
@@ -162,6 +176,7 @@ export interface ScenarioDef {
   checks?: CheckDef[];
   /** 最小可用示例。注册时会按本场景完整校验，示例写错直接拒绝注册。 */
   example?: Record<string, unknown>;
+  [ext: `x-${string}`]: unknown;
 }
 
 /**
@@ -190,10 +205,91 @@ export interface ConfigDecl {
   enum?: ConfigValue[];
 }
 
+/** 错误目录的匹配条件：写了的条件需要全部满足（AND） */
+export interface ErrorMatch {
+  /** 上游 HTTP 状态码（单个或列表） */
+  status?: number | number[];
+  /** 响应体文本包含（不区分大小写） */
+  contains?: string;
+  /** 响应体文本匹配的正则 */
+  regex?: string;
+  /** 响应体 JSON 里某个确定路径的值等于 */
+  json?: { path: string; equals: string | number | boolean };
+}
+
+/**
+ * 错误目录条目：把上游的错误翻译成给人/agent 的说明。**只注释，不改行为**：
+ * 不改变错误 code、状态、重试与幂等逻辑（这些由 SDK 和 policy 守住）。
+ * 对 OUTCOME_UNKNOWN（结果不明）只允许加 hint，不能把 nextAction 改成 retry，也不能标 retryable（避免重复计费）。
+ */
+export interface ErrorRule {
+  id?: string;
+  match: ErrorMatch;
+  /** 只对这些场景生效（缺省 = 全部） */
+  scenarios?: string[];
+  hint: string;
+  nextAction?: NextAction;
+  /** 调用方重新提交一个新任务是否有意义（建议性） */
+  retryable?: boolean;
+  [ext: `x-${string}`]: unknown;
+}
+
+/** 谁来保证这条规则：sdk = 本 SDK 在提交时校验；gateway/upstream = 只有网关/上游才会拦（可能计费）；none = 仅说明 */
+export type EnforcedBy = "sdk" | "gateway" | "upstream" | "none";
+
+export interface RuleDef {
+  /** 一句自然语言规则（给人和 agent 读） */
+  text: string;
+  /** 涉及的入参字段；必须是某个场景里真实存在的字段（改名时会被静态检查抓到） */
+  fields?: string[];
+  scenarios?: string[];
+  enforcedBy?: EnforcedBy; // 缺省 none
+  /** 最近一次验证日期 YYYY-MM-DD */
+  verified?: string;
+  /** 证据：仓库内相对路径（测试、固件）或 http(s) 链接 */
+  evidence?: string[];
+  [ext: `x-${string}`]: unknown;
+}
+export type Rule = string | RuleDef;
+
+export interface Verified {
+  date: string; // YYYY-MM-DD
+  evidence?: string[];
+  notes?: string;
+}
+
+export type CapabilityStatus = "stable" | "experimental" | "deprecated";
+
+/** 结果映射：键为结果里的字段名，值为响应体里的确定路径，或 { const } 常量 */
+export type ResultMap = Record<string, string | { const: unknown }>;
+
+/**
+ * 结果整形钩子（最后手段，**不可移植**）：开发者自己决定任务结果里要什么字段、怎么算（比如自定义计费）。
+ * 拿到“已按 completion.result 提取/映射的结果”和原始响应体，返回最终结果。必须附文字说明。
+ */
+export interface ResultHook {
+  description: string;
+  run(result: any, ctx: { body: any; input: any; scenario?: string; taskId: string }): unknown | Promise<unknown>;
+}
+
 export interface CapabilityDef {
+  /** 元 Schema 地址，给编辑器补全/校验用；SDK 忽略其值 */
+  $schema?: string;
+  /** 定义格式版本，目前只有 1 */
+  schemaVersion?: 1;
   id: string;
   version?: string; // 默认 "1"
+  status?: CapabilityStatus;
+  tags?: string[];
   description?: string;
+  /** 文字规则（带 enforcedBy 与证据）。字符串是最简写法。 */
+  rules?: Rule[];
+  /** 错误目录（见 ErrorRule） */
+  errors?: ErrorRule[];
+  /** 验证状态与证据 */
+  verified?: Verified;
+  /** `x-` 开头的键由开发者自由使用（如 x-billing），SDK 原样保留、不解释，说明卡里透出 */
+  [ext: `x-${string}`]: unknown;
   /** 部署期配置声明（如 base URL）。密钥请用 `{{secret.NAME}}`，不要放这里。 */
   config?: Record<string, ConfigDecl>;
   /**
@@ -204,7 +300,7 @@ export interface CapabilityDef {
   /** 场景（见 ScenarioDef）。定义后调用必须写成 `能力id#场景名`。 */
   scenarios?: Record<string, ScenarioDef>;
   /** 代码钩子（最后手段，不可移植，不进快照/JSON） */
-  hooks?: { validate?: ValidationHook };
+  hooks?: { validate?: ValidationHook; result?: ResultHook };
   output?: JsonSchema;
   /**
    * 意图映射：字段名 → 取值 → 要补充的入参片段。
@@ -324,6 +420,15 @@ export interface CapabilityCard {
   checks: CheckDef[];
   example?: Record<string, unknown>;
   outputSchema?: JsonSchema;
+  status?: CapabilityStatus;
+  tags: string[];
+  /** 适用于本场景的规则（字符串写法已规范成对象，缺省 enforcedBy 为 none） */
+  rules: RuleDef[];
+  /** 适用于本场景的错误目录 */
+  errors: ErrorRule[];
+  verified?: Verified;
+  /** 能力级与场景级的 `x-` 自定义字段（场景级覆盖能力级同名键），SDK 不解释 */
+  extensions: Record<string, unknown>;
   /** 是否依赖不可移植的代码钩子 */
   portable: boolean;
 }

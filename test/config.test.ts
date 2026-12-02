@@ -4,7 +4,7 @@ import {
   CapabilityError, Executor, SqliteStore, createExecutor, envConfig, parseTemplateString, TemplateSyntaxError,
   type CapabilityDef, type ExecutorOptions,
 } from "../src/index.js";
-import { seedream5Pro, DEFAULT_BASE_URL, IMAGES_PATH } from "../capabilities/seedream-5-pro.js";
+import { seedream5Pro, DEFAULT_BASE_URL, IMAGES_PATH } from "../capabilities/image.seedream-5-pro/capability.js";
 
 const sent: Array<{ url: string; body: any; headers: any }> = [];
 const fakeFetch: typeof fetch = async (url, init) => {

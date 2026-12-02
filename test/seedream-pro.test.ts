@@ -3,9 +3,9 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, it } from "node:test";
 import { createExecutor, SqliteStore, type Executor, type ExecutorOptions } from "../src/index.js";
 import { route } from "./route.js";
-import { DEFAULT_BASE_URL, GATEWAY_URL, IMAGES_PATH, SEEDREAM_5_PRO_MODEL, seedream5Pro } from "../capabilities/seedream-5-pro.js";
+import { DEFAULT_BASE_URL, GATEWAY_URL, IMAGES_PATH, SEEDREAM_5_PRO_MODEL, seedream5Pro } from "../capabilities/image.seedream-5-pro/capability.js";
 
-const fx = (n: string) => JSON.parse(readFileSync(new URL(`./fixtures/seedream-5-pro/${n}.json`, import.meta.url), "utf8"));
+const fx = (n: string) => JSON.parse(readFileSync(new URL(`../capabilities/image.seedream-5-pro/fixtures/${n}.json`, import.meta.url), "utf8"));
 const KEY = "fake-key-for-tests-0001";
 const ID = "image.seedream-5-pro";
 const sent: Array<{ url: string; headers: Record<string, string>; body: any }> = [];

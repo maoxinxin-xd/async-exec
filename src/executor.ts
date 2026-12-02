@@ -1,4 +1,6 @@
 import { EventEmitter } from "node:events";
+import { annotate, defaultNextAction, normalizeRules, type MatchCtx } from "./catalog.js";
+import { loadCapability, loadCapabilityDir } from "./loader.js";
 import type { CapabilityReport } from "./analyze.js";
 import { CapabilityError, CapabilityNotFoundError, ScenarioError, SecretNotFoundError, TemplateError } from "./errors.js";
 import {
@@ -41,6 +43,7 @@ import {
   type TaskError,
   type TaskRecord,
   type TaskStatus,
+  type ResultHook,
   type ValidationHook,
 } from "./types.js";
 import { clone, extract, fillMissing, isPlainObject, redact, redactDeep, sleep, uuidv7 } from "./util.js";
@@ -75,8 +78,8 @@ export interface ExecutorOptions {
 
 type SubmitOutcome =
   | { kind: "accepted"; res: HttpResult; used: Set<string> }
-  | { kind: "rejected"; error: TaskError; retry: boolean; retryAfterMs?: number; debug?: unknown }
-  | { kind: "ambiguous"; error: TaskError; debug?: unknown }
+  | { kind: "rejected"; error: TaskError; retry: boolean; retryAfterMs?: number; debug?: unknown; match?: MatchCtx }
+  | { kind: "ambiguous"; error: TaskError; debug?: unknown; match?: MatchCtx }
   | { kind: "fatal"; error: TaskError }
   | { kind: "aborted" };
 
@@ -99,7 +102,9 @@ const mkErr = (
   message: string,
   acceptedByUpstream: TaskError["acceptedByUpstream"],
   extra: Partial<TaskError> = {},
-): TaskError => ({ code, message, retryable: false, acceptedByUpstream, ...extra });
+): TaskError => ({ code, message, retryable: false, acceptedByUpstream, nextAction: defaultNextAction(code), ...extra });
+
+const extensionsOf = (o: object): Record<string, unknown> => Object.fromEntries(Object.entries(o).filter(([k]) => k.startsWith("x-")));
 
 export function toPublic(r: TaskRecord): Task {
   return {
@@ -135,7 +140,7 @@ export class Executor extends EventEmitter {
   private readonly random: () => number;
 
   private caps = new Map<string, CapabilityDef>();
-  private hooks = new Map<string, ValidationHook>(); // 函数不能进 JSON 快照，单独存
+  private hooks = new Map<string, { validate?: ValidationHook; result?: ResultHook }>(); // 函数不能进 JSON 快照，单独存
   private queue: Array<{ id: string; capabilityId: string; limit: number }> = [];
   private slotOf = new Map<string, string>(); // taskId → capabilityId
   private activeBy = new Map<string, number>(); // capabilityId → 在途数
@@ -183,10 +188,20 @@ export class Executor extends EventEmitter {
     if (bad.length) throw new CapabilityError(`Invalid capability "${def.id}"`, bad);
 
     this.caps.set(def.id, clone(def));
-    if (def.hooks?.validate) this.hooks.set(def.id, def.hooks.validate);
+    if (def.hooks?.validate || def.hooks?.result) this.hooks.set(def.id, { validate: def.hooks.validate, result: def.hooks.result });
     else this.hooks.delete(def.id);
     for (const w of report.warnings) this.log({ level: "warn", msg: "capability warning", capabilityId: def.id, warning: w });
     return report;
+  }
+
+  /** 从 `.json` / `.yaml` 文件加载并注册 */
+  registerFile(file: string): CapabilityReport {
+    return this.register(loadCapability(file));
+  }
+
+  /** 加载并注册 `<dir>/*​/capability.(json|yaml)` 下的全部能力 */
+  registerDir(dir: string): Array<{ id: string; file: string; report: CapabilityReport }> {
+    return loadCapabilityDir(dir).map(({ def, file }) => ({ id: def.id, file, report: this.register(def) }));
   }
 
   // ───────────────────────── 生命周期 ─────────────────────────
@@ -320,6 +335,12 @@ export class Executor extends EventEmitter {
       checks: pr.checks,
       example: sc?.example ? clone(sc.example) : undefined,
       outputSchema: def.output,
+      status: def.status,
+      tags: [...(def.tags ?? [])],
+      rules: normalizeRules(def).filter((r) => !r.scenarios || (scenario !== undefined && r.scenarios.includes(scenario))),
+      errors: clone((def.errors ?? []).filter((r) => !r.scenarios || (scenario !== undefined && r.scenarios.includes(scenario)))),
+      verified: def.verified ? clone(def.verified) : undefined,
+      extensions: clone({ ...extensionsOf(def), ...(sc ? extensionsOf(sc) : {}) }),
       portable: !this.hooks.has(id),
     };
   }
@@ -443,7 +464,7 @@ export class Executor extends EventEmitter {
   ): Promise<{ ok: true; input: Record<string, unknown> } | { ok: false; raw: unknown; error: TaskError }> {
     const r = this.prepareStatic(def, scenario, params);
     if (!r.ok) return r;
-    const hook = this.hooks.get(def.id);
+    const hook = this.hooks.get(def.id)?.validate;
     if (hook) {
       try {
         const issues = await hook.run(clone(r.input), { scenario });
@@ -542,7 +563,8 @@ export class Executor extends EventEmitter {
             await sleep(delay, ctrl.signal);
             continue;
           }
-          await this.finish(id, "failed", { error: { ...out.error, retryable: out.error.code === "RATE_LIMIT" || out.error.code === "NETWORK" || out.error.code === "UPSTREAM_ERROR" }, debug: out.debug });
+          const withDefaults = { ...out.error, retryable: out.error.code === "RATE_LIMIT" || out.error.code === "NETWORK" || out.error.code === "UPSTREAM_ERROR" };
+          await this.finish(id, "failed", { error: out.match ? annotate(withDefaults, def.errors, out.match) : withDefaults, debug: out.debug });
           return;
         }
         case "ambiguous": {
@@ -551,7 +573,7 @@ export class Executor extends EventEmitter {
             await sleep(delay, ctrl.signal); // 幂等：用同一个 taskId 重发是安全的
             continue;
           }
-          await this.finish(id, "unknown", { error: out.error, debug: out.debug });
+          await this.finish(id, "unknown", { error: out.match ? annotate(out.error, def.errors, out.match) : out.error, debug: out.debug });
           return;
         }
       }
@@ -642,18 +664,21 @@ export class Executor extends EventEmitter {
     const s = res.status;
     if (s >= 200 && s < 300) return { kind: "accepted", res, used };
     const detail = `HTTP ${s}: ${debug.body.slice(0, 300)}`;
+    // 错误目录只做注释（hint / nextAction），不改错误码与重试逻辑。注释在最终失败时、默认值算完之后才应用（见 runTask）
+    const match: MatchCtx = { scenario: rec.scenario, status: s, text: redact(res.text, used), json: res.json };
     if (s === 429) {
-      return { kind: "rejected", retry: true, retryAfterMs: parseRetryAfter(res.headers, this.now()), debug, error: mkErr("RATE_LIMIT", detail, false, { httpStatus: s }) };
+      return { kind: "rejected", retry: true, retryAfterMs: parseRetryAfter(res.headers, this.now()), debug, match, error: mkErr("RATE_LIMIT", detail, false, { httpStatus: s }) };
     }
-    if (s === 401 || s === 403) return { kind: "rejected", retry: false, debug, error: mkErr("AUTH", detail, false, { httpStatus: s }) };
-    if (s >= 400 && s < 500) return { kind: "rejected", retry: false, debug, error: mkErr("UPSTREAM_REJECTED", detail, false, { httpStatus: s }) };
+    if (s === 401 || s === 403) return { kind: "rejected", retry: false, debug, match, error: mkErr("AUTH", detail, false, { httpStatus: s }) };
+    if (s >= 400 && s < 500) return { kind: "rejected", retry: false, debug, match, error: mkErr("UPSTREAM_REJECTED", detail, false, { httpStatus: s }) };
     // 5xx / 3xx：上游是否已接单取决于策略
     if (pol.idempotent || pol.rejectOn5xx) {
-      return { kind: "rejected", retry: true, debug, error: mkErr("UPSTREAM_ERROR", detail, pol.rejectOn5xx ? false : "unknown", { httpStatus: s }) };
+      return { kind: "rejected", retry: true, debug, match, error: mkErr("UPSTREAM_ERROR", detail, pol.rejectOn5xx ? false : "unknown", { httpStatus: s }) };
     }
     return {
       kind: "ambiguous",
       debug,
+      match,
       error: mkErr("OUTCOME_UNKNOWN", `Upstream returned ${detail}; it may have accepted the request. Not resent.`, "unknown", { httpStatus: s }),
     };
   }
@@ -754,10 +779,11 @@ export class Executor extends EventEmitter {
 
     const debug = debugSnapshot(res, (s) => redact(s, used));
     const s = res.status;
+    const ann = (e: TaskError) => annotate(e, def.errors, { scenario: rec.scenario, status: s, text: redact(res.text, used), json: res.json });
     if (s === 429 || s >= 500) {
       await this.pollFailure(
         rec, pol,
-        mkErr(s === 429 ? "RATE_LIMIT" : "UPSTREAM_ERROR", `Poll got HTTP ${s}`, true, { httpStatus: s }),
+        ann(mkErr(s === 429 ? "RATE_LIMIT" : "UPSTREAM_ERROR", `Poll got HTTP ${s}`, true, { httpStatus: s })),
         parseRetryAfter(res.headers, this.now()), debug,
       );
       return;
@@ -765,7 +791,7 @@ export class Executor extends EventEmitter {
     if (s < 200 || s >= 300) {
       await this.finish(id, "failed", {
         debug,
-        error: mkErr(s === 401 || s === 403 ? "AUTH" : "UPSTREAM_REJECTED", `Poll got HTTP ${s}: ${debug.body.slice(0, 300)}`, true, { httpStatus: s }),
+        error: ann(mkErr(s === 401 || s === 403 ? "AUTH" : "UPSTREAM_REJECTED", `Poll got HTTP ${s}: ${debug.body.slice(0, 300)}`, true, { httpStatus: s })),
       }, ["running"]);
       return;
     }
@@ -804,7 +830,9 @@ export class Executor extends EventEmitter {
       const msg = def.completion.error ? extract(res.json, def.completion.error) : undefined;
       await this.finish(id, "failed", {
         debug,
-        error: mkErr("REMOTE_TASK_FAILED", msg !== undefined ? String(msg) : "Remote task reported failure", true),
+        error: annotate(mkErr("REMOTE_TASK_FAILED", msg !== undefined ? String(msg) : "Remote task reported failure", true), def.errors, {
+          scenario: rec.scenario, status: s, text: redact(res.text, used), json: res.json,
+        }),
       }, ["running"]);
     }
   }
@@ -827,13 +855,39 @@ export class Executor extends EventEmitter {
 
   private async completeWithBody(rec: TaskRecord, def: CapabilityDef, body: unknown, debug: unknown, used: Set<string>): Promise<void> {
     const from: TaskStatus[] = ["pending", "running"];
-    let result = def.completion.result ? extract(body, def.completion.result) : body;
+    const spec = def.completion.result;
+    let result: unknown;
+    if (typeof spec === "string") result = extract(body, spec);
+    else if (isPlainObject(spec)) {
+      // 声明式整形：开发者自己决定结果里要哪些字段
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(spec)) {
+        if (typeof v === "string") {
+          const x = extract(body, v);
+          if (x !== undefined) out[k] = x;
+        } else out[k] = clone(v.const);
+      }
+      result = Object.keys(out).length ? out : undefined;
+    } else result = body;
     if (result === undefined) {
       await this.finish(rec.id, "failed", {
         debug,
-        error: mkErr("RESULT_INVALID", `No result found at ${def.completion.result}`, true),
+        error: mkErr("RESULT_INVALID", `No result found at ${typeof spec === "string" ? spec : "any of the completion.result mapped paths"}`, true),
       }, from);
       return;
+    }
+    const rh = this.hooks.get(def.id)?.result;
+    if (rh) {
+      try {
+        result = await rh.run(result, { body, input: rec.input, scenario: rec.scenario, taskId: rec.id });
+      } catch (e) {
+        await this.finish(rec.id, "failed", { debug, error: mkErr("RESULT_INVALID", `result hook threw: ${(e as Error).message}`, true) }, from);
+        return;
+      }
+      if (result === undefined) {
+        await this.finish(rec.id, "failed", { debug, error: mkErr("RESULT_INVALID", "result hook returned undefined", true) }, from);
+        return;
+      }
     }
     result = redactDeep(result, used); // 上游若把密钥回显进结果，落库前打码
     if (this.artifacts.materializeOutput) {

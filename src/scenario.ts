@@ -87,7 +87,10 @@ export function runChecks(checks: CheckDef[], input: Record<string, unknown>): s
 export function closest(name: string, candidates: string[]): string | undefined {
   let best: [string, number] | undefined;
   for (const c of candidates) {
-    const d = lev(name.toLowerCase(), c.toLowerCase());
+    const a = name.toLowerCase();
+    const b = c.toLowerCase();
+    // 一个是另一个的前缀（enforce → enforcedBy）也算接近
+    const d = a.length >= 3 && b.length >= 3 && (b.startsWith(a) || a.startsWith(b)) ? 1 : lev(a, b);
     if (d <= 2 && (!best || d < best[1])) best = [c, d];
   }
   return best?.[0];

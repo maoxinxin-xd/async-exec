@@ -227,7 +227,13 @@ export function analyzeCapability(def: CapabilityDef): { errors: string[]; repor
   const c = def.completion;
   if (c.remoteId !== undefined) checkExtractPath(c.remoteId, "completion.remoteId", errors);
   if (c.status) checkExtractPath(c.status.path, "completion.status.path", errors);
-  if (c.result !== undefined) checkExtractPath(c.result, "completion.result", errors);
+  if (typeof c.result === "string") checkExtractPath(c.result, "completion.result", errors);
+  else if (isPlainObject(c.result)) {
+    for (const [k, v] of Object.entries(c.result)) {
+      if (typeof v === "string") checkExtractPath(v, `completion.result.${k}`, errors);
+      else if (!(isPlainObject(v) && "const" in v)) errors.push(`completion.result.${k}: must be a path string or { const: … }`);
+    }
+  } else if (c.result !== undefined) errors.push("completion.result must be a path string or a { field: path | { const } } map");
   if (c.error !== undefined) checkExtractPath(c.error, "completion.error", errors);
   if (c.progress !== undefined) checkExtractPath(c.progress, "completion.progress", errors);
 

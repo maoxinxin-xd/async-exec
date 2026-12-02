@@ -1,8 +1,10 @@
 import { Ajv, type ValidateFunction } from "ajv";
 import addFormatsModule from "ajv-formats";
 import { createHash } from "node:crypto";
-import { analyzeCapability, type CapabilityReport } from "./analyze.js";
-import { SCENARIO_NAME, explainUnknownField, project, scenarioNames } from "./scenario.js";
+import { analyzeCapability, checkExtractPath, type CapabilityReport } from "./analyze.js";
+import { checkCatalog } from "./catalog.js";
+import { validateMeta } from "./meta-schema.js";
+import { SCENARIO_NAME, closest, explainUnknownField, project, scenarioNames } from "./scenario.js";
 import { CapabilityError } from "./errors.js";
 import type { CapabilityDef, ConfigDecl, ConfigValue, JsonSchema, Policy } from "./types.js";
 import { introducesProps, isPlainObject } from "./util.js";
@@ -210,6 +212,7 @@ export function validateCapability(def: CapabilityDef): CapabilityReport {
 
   checkScenarios(def, p);
   checkHooks(def, p);
+  checkCatalog(def, p);
 
   if (def.config !== undefined) {
     if (!isPlainObject(def.config)) p.push("config must be an object of declarations");
@@ -231,6 +234,10 @@ export function validateCapability(def: CapabilityDef): CapabilityReport {
   }
   if (p.length) throw new CapabilityError(`Invalid capability "${(def as any)?.id}"`, p);
 
+  // 友好的手写检查都通过之后，再用元 Schema 兜底：未知键（拼写错误）、类型不对等
+  const metaProblems = validateMeta(def);
+  if (metaProblems.length) throw new CapabilityError(`Invalid capability "${def.id}"`, metaProblems);
+
   const schemaProblems: string[] = [];
   for (const sc of scenarioNames(def)) {
     try {
@@ -245,8 +252,11 @@ export function validateCapability(def: CapabilityDef): CapabilityReport {
   const { errors, report } = analyzeCapability(def);
   if (errors.length) throw new CapabilityError(`Invalid capability "${def.id}"`, errors);
   report.scenarios = def.scenarios ? Object.keys(def.scenarios) : [];
-  report.portable = !def.hooks?.validate;
-  if (def.hooks?.validate) report.warnings.push(`uses a code hook (non-portable; not visible to agents or other-language implementations): ${def.hooks.validate.description}`);
+  report.portable = !def.hooks?.validate && !def.hooks?.result;
+  for (const k of ["validate", "result"] as const) {
+    const h = def.hooks?.[k];
+    if (h) report.warnings.push(`uses a ${k} code hook (non-portable; not visible to agents or other-language implementations): ${h.description}`);
+  }
   return report;
 }
 
@@ -330,7 +340,12 @@ function checkScenarios(def: CapabilityDef, p: string[]): void {
       continue;
     }
     const s = raw as import("./types.js").ScenarioDef;
-    for (const k of Object.keys(s)) if (!["summary", "when", "input", "omit", "fixed", "checks", "example"].includes(k)) p.push(`${at}: unknown key "${k}"`);
+    const SC_KEYS = ["summary", "when", "input", "omit", "fixed", "checks", "example"];
+    for (const k of Object.keys(s)) {
+      if (SC_KEYS.includes(k) || k.startsWith("x-")) continue;
+      const sug = closest(k, SC_KEYS);
+      p.push(`${at}: unknown key "${k}"${sug ? ` — did you mean "${sug}"?` : ""} Known keys: ${SC_KEYS.join(", ")}. Keys starting with "x-" are free for your own data.`);
+    }
     for (const k of ["summary", "when"] as const) if (s[k] !== undefined && typeof s[k] !== "string") p.push(`${at}.${k} must be a string`);
 
     if (s.input !== undefined) {
@@ -385,11 +400,16 @@ function checkHooks(def: CapabilityDef, p: string[]): void {
   const h = def.hooks;
   if (h === undefined) return;
   if (!isPlainObject(h)) return void p.push("hooks must be an object");
-  for (const k of Object.keys(h)) if (k !== "validate") p.push(`hooks: unknown key "${k}"`);
-  const v = h.validate;
-  if (v === undefined) return;
-  if (!isPlainObject(v) || typeof (v as any).run !== "function") return void p.push("hooks.validate must be { description, run(input, ctx) }");
-  if (typeof v.description !== "string" || v.description.trim().length < 10) {
-    p.push("hooks.validate.description is required (≥10 characters): a code hook is invisible to agents, so say in plain words what it checks");
+  for (const k of Object.keys(h)) if (k !== "validate" && k !== "result") p.push(`hooks: unknown key "${k}" (supported: validate, result)`);
+  for (const k of ["validate", "result"] as const) {
+    const v = (h as Record<string, any>)[k];
+    if (v === undefined) continue;
+    if (!isPlainObject(v) || typeof v.run !== "function") {
+      p.push(`hooks.${k} must be { description, run(…) }`);
+      continue;
+    }
+    if (typeof v.description !== "string" || v.description.trim().length < 10) {
+      p.push(`hooks.${k}.description is required (≥10 characters): a code hook is invisible to agents, so say in plain words what it does`);
+    }
   }
 }

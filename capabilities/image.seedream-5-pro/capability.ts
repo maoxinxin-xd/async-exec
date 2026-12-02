@@ -1,4 +1,4 @@
-import { defineCapability } from "../src/index.js";
+import { CAPABILITY_SCHEMA_URL, defineCapability } from "../../src/index.js";
 
 /**
  * 能力：Seedream 5.0 pro —— 文生图 / 图生图 / 多图融合、图层拆分、图生透明（RGBA）。
@@ -54,8 +54,12 @@ const SIZE_FREE = {
 };
 
 export const seedream5Pro = defineCapability({
+  $schema: CAPABILITY_SCHEMA_URL,
+  schemaVersion: 1,
   id: CAPABILITY_ID,
-  version: "2",
+  version: "3",
+  status: "stable",
+  tags: ["image", "seedream", "volcengine"],
   description:
     "Seedream 5.0 pro：文生图、单图生图、多图（2–10）融合、图层拆分（底图 + 最多 16 层）、图生透明 RGBA。" +
     "交互编辑（用坐标/框选/箭头指定编辑位置）通过在输入图上标注或在 prompt 里描述实现，不需要额外字段。同步返回，图片 URL 24 小时有效。",
@@ -172,6 +176,57 @@ export const seedream5Pro = defineCapability({
     },
   },
 
+  // ───────────────────────── 规则（带证据；fields 必须是场景里真实存在的字段） ─────────────────────────
+  rules: [
+    { text: "组图（sequential_image_generation*）、流式（stream）、tools 不可用：网关直接拦截（4000001）。这些字段不在任何场景里，传了会被本地拒绝。", enforcedBy: "sdk", verified: "2026-12-01", evidence: ["test/seedream-pro.test.ts"] },
+    { text: "guidance_scale 不被当前模型支持，layer_decomposition_options 仅 5.5 支持：这两个字段不在任何场景里。", enforcedBy: "sdk", verified: "2026-12-01", evidence: ["test/seedream-pro.test.ts"] },
+    { text: "未知字段（如 seed）会被上游静默忽略而不是报错，所以本地一律拒绝，避免“以为生效”。", enforcedBy: "sdk", verified: "2026-12-01", evidence: ["test/seedream-pro.test.ts"] },
+    { text: "图层拆分必须恰好 1 张输入图（上游：requires exactly one input image）。", scenarios: ["layers"], fields: ["image"], enforcedBy: "sdk", verified: "2026-12-01", evidence: ["test/seedream-pro.test.ts"] },
+    { text: "图层拆分的 size 只能用档位 1K / 1.5K / 2K：网关不接受 auto，上游不接受显式宽x高；不传则按输入图尺寸输出。", scenarios: ["layers"], fields: ["size"], enforcedBy: "sdk", verified: "2026-12-01", evidence: ["test/seedream-pro.test.ts"] },
+    { text: "size 不接受 4K、auto，也不接受超出像素上限（约 4.62M）或宽高比超出 1/16–16 的 宽x高；这类请求在本地被拦下，不会发出。", scenarios: ["generate", "rgba"], fields: ["size"], enforcedBy: "sdk", verified: "2026-12-01", evidence: ["test/seedream-pro.test.ts", "test/scenarios.test.ts"] },
+    { text: "image 最多 10 张（网关：image supports at most 10 input images）。", scenarios: ["generate"], fields: ["image"], enforcedBy: "sdk", verified: "2026-12-01", evidence: ["test/seedream-pro.test.ts"] },
+    { text: "generate 场景里 background 只能是 opaque（缺省即如此）；要透明输出请用 rgba 场景。", scenarios: ["generate"], fields: ["background"], enforcedBy: "sdk", verified: "2026-12-01", evidence: ["test/seedream-pro.test.ts"] },
+    { text: "图生透明必须恰好 1 张输入图，pro 不支持纯文生 RGBA（上游：transparent background requires exactly one input image）。", scenarios: ["rgba"], fields: ["image"], enforcedBy: "sdk", verified: "2026-12-01", evidence: ["test/seedream-pro.test.ts"] },
+    { text: "图生透明的输入图必须带透明通道；SDK 无法检查图片内容，只有上游会判断。", scenarios: ["rgba"], fields: ["image"], enforcedBy: "upstream", verified: "2026-12-01", evidence: [`capabilities/image.seedream-5-pro/fixtures/rgba.json`] },
+    { text: "图生透明时 output_format 只能是 png（jpeg 会被上游拒绝）；不传则上游自动使用 png。", scenarios: ["rgba"], fields: ["output_format"], enforcedBy: "sdk", verified: "2026-12-01", evidence: ["test/seedream-pro.test.ts", "scripts/live-seedream-pro.ts"] },
+    { text: "图层拆分的用量（usage）不能按各图尺寸推算：实测约等于“每张按整张画布计”，对账以返回的 usage 为准。", scenarios: ["layers"], enforcedBy: "none", verified: "2026-12-01", evidence: ["capabilities/image.seedream-5-pro/fixtures/layers.json"] },
+    { text: "图层拆分偶发失败：同一类图可能一次成功、一次 400（image content could not be processed）。未计费，换图或稍后重试即可。", scenarios: ["layers"], enforcedBy: "none", verified: "2026-12-01", evidence: ["test/seedream-pro.test.ts"] },
+  ],
+
+  // ───────────────────────── 错误目录：只注释（hint / nextAction），不改错误码与重试逻辑；按顺序，第一个命中的生效 ─────────────────────────
+  errors: [
+    { id: "layers-image-not-processable", match: { status: 400, contains: "could not be processed for layer decomposition" }, scenarios: ["layers"], hint: "上游偶发无法处理这张图，没有计费。换一张图，或稍后用同一张图再试一次。", nextAction: "retry", retryable: true },
+    { id: "image-download-failed", match: { status: 400, contains: "Error while downloading" }, hint: "上游下载不了这张参考图：请确认 image 是公网可访问的 URL（不是内网/本地地址，也没有过期）；或改用 data URL。没有计费。", nextAction: "fix_input" },
+    { id: "gateway-size-not-supported", match: { status: 400, contains: "size is not supported" }, hint: "尺寸被网关拦截：只能用 1K / 1.5K / 2K 档位，或总像素在 1280x720 到约 4.62M、宽高比在 1/16–16 之间的 宽x高；不支持 4K 和 auto。", nextAction: "fix_input" },
+    { id: "gateway-too-many-images", match: { status: 400, contains: "at most 10 input images" }, hint: "输入图最多 10 张。", nextAction: "fix_input" },
+    { id: "needs-exactly-one-image", match: { status: 400, contains: "exactly one input image" }, hint: "图层拆分和图生透明都必须恰好 1 张输入图。", nextAction: "fix_input" },
+    { id: "transparent-needs-png", match: { status: 400, contains: "must be png when background is transparent" }, hint: "透明输出只能是 png，请去掉 output_format 或设为 png。", nextAction: "fix_input" },
+    { id: "native-route-not-enabled", match: { status: 400, contains: "model-bound resource" }, hint: "网关尚未为这把密钥/这个模型开通原生通道，请联系网关管理员。不要重试。", nextAction: "ask_user", retryable: false },
+    { id: "auth", match: { status: [401, 403] }, hint: "密钥无效或没有权限，请检查 CINDY_LLM_API_KEY。", nextAction: "ask_user" },
+    { id: "rate-limited", match: { status: 429 }, hint: "触发限流（默认 50 IPM）。SDK 已按 Retry-After 退避重试，仍失败请稍后再试。", nextAction: "wait" },
+    { id: "outcome-unknown-5xx", match: { status: [500, 502, 503, 504] }, hint: "结果不明：上游可能已经接单并计费。不要重新提交；请先向用户确认，或到上游核对用量。" },
+  ],
+
+  // ───────────────────────── 验证状态 ─────────────────────────
+  verified: {
+    date: "2026-12-01",
+    notes: "generate / rgba / layers 三个场景均用真实原生调用验证通过；规则逐条经不计费的探针请求确认。",
+    evidence: [
+      "capabilities/image.seedream-5-pro/fixtures/text2image.json",
+      "capabilities/image.seedream-5-pro/fixtures/rgba.json",
+      "capabilities/image.seedream-5-pro/fixtures/layers.json",
+      "scripts/live-seedream-pro.ts",
+      "test/seedream-pro.test.ts",
+    ],
+  },
+
+  // ───────────────────────── 开发者自定义字段（x-）：SDK 原样保留、不解释 ─────────────────────────
+  "x-billing": {
+    paid: true,
+    unit: "image",
+    notes: ["普通生图/RGBA：output_tokens = Σ(宽×高)/256", "图层拆分：以返回的 usage 为准，最多 1 张底图 + 16 层"],
+  },
+
   // ───────────────────────── 响应（非流式） ─────────────────────────
   output: {
     type: "object",
@@ -247,3 +302,5 @@ export const seedream5Pro = defineCapability({
     maxSubmitAttempts: 3,
   },
 });
+
+export default seedream5Pro;

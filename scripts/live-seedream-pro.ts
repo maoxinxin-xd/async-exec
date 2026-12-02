@@ -5,8 +5,7 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
-import { createExecutor, envConfig, envSecrets, SqliteStore, type Task } from "../src/index.js";
-import { seedream5Pro } from "../capabilities/seedream-5-pro.js";
+import { createExecutor, envConfig, envSecrets, loadCapability, SqliteStore, type Task } from "../src/index.js";
 
 // ── 生成一张带透明通道的 PNG（透明底 + 实心红圆），作为 RGBA 场景的输入图 ──
 function crc32(buf: Buffer): number {
@@ -44,7 +43,7 @@ const strip = (u: unknown) => (typeof u === "string" ? u.replace(/\?.*$/, "?<sig
 function show(t: Task, ms: number) {
   const r = t.result as any;
   console.log(`   status=${t.status} (${ms} ms)  taskId=${t.id}`);
-  if (t.error) console.log(`   error=${t.error.code} accepted=${t.error.acceptedByUpstream} http=${t.error.httpStatus ?? "-"}\n   message=${t.error.message.slice(0, 300)}`);
+  if (t.error) console.log(`   error=${t.error.code} accepted=${t.error.acceptedByUpstream} http=${t.error.httpStatus ?? "-"} nextAction=${t.error.nextAction} rule=${t.error.rule ?? "-"}\n   message=${t.error.message.slice(0, 200)}${t.error.hint ? `\n   hint=${t.error.hint}` : ""}`);
   if (r) {
     console.log(`   model=${r.model}  images=${r.data?.length}  usage=${JSON.stringify(r.usage)}`);
     for (const d of r.data ?? []) {
@@ -67,8 +66,9 @@ function dump(name: string, t: Task) {
 }
 
 const want = new Set(process.argv.slice(2).map((s) => s.toUpperCase()));
-const on = (k: string) => want.size === 0 || want.has(k);
-const ex = await createExecutor({ store: new SqliteStore(":memory:"), secrets: envSecrets(), config: envConfig("SEEDREAM_") }, [seedream5Pro]);
+const on = (k: string) => (want.size === 0 ? k !== "E" : want.has(k)); // E 单独选择
+// 直接从权威定义 capability.json 加载（和任何其他语言/调用方拿到的是同一份）
+const ex = await createExecutor({ store: new SqliteStore(":memory:"), secrets: envSecrets(), config: envConfig("SEEDREAM_") }, [loadCapability("capabilities/image.seedream-5-pro/capability.json")]);
 
 async function go(label: string, scenario: "generate" | "layers" | "rgba", params: unknown, fixture?: string): Promise<Task> {
   const t0 = Date.now();
@@ -95,6 +95,7 @@ try {
     image: rgbaCirclePng(), size: "1K",
   }, "rgba");
   if (on("D") && baseUrl) await go("D 图层拆分：以 A 的结果为输入，size=1K（场景 layers 自动带 layer_decomposition=true）", "layers", { prompt: "把猫、围巾和背景分成独立图层", image: baseUrl, size: "1K" }, "layers");
+  if (on("E")) await go("E 错误目录演示（不计费）：参考图地址不可下载 → 上游 400，错误目录给出可执行的建议", "generate", { prompt: "x", image: "https://invalid.invalid/none.png" });
 } finally {
   ex.stop();
 }

@@ -99,6 +99,16 @@ const task = await ex.wait(taskId, { timeoutMs: 30_000 }); // 或自己轮询 ex
 - `unknown` 任务暂无“人工对账”接口。
 - `better-sqlite3` 是原生模块，打包进插件时需要带上对应平台的二进制。
 
+## 标准结构与边界
+
+能力定义是**开发者维护的纯数据**（`capability.json` / `.yaml`）。SDK 只维护最核心的东西并把边界守死：任务生命周期、请求执行与重试/幂等、
+入参严格校验、**错误分类**、密钥隔离、注册时的静态检查。边界之内的业务语义由开发者自己决定：任务结果里要什么字段
+（`completion.result` 映射，或最后手段的结果钩子）、计费怎么标注（`x-billing` 等 `x-*` 自定义字段，SDK 原样保留、不解释）、
+规则文字（`rules`，带 `enforcedBy`、验证日期与证据）、错误怎么向人/agent 解释（`errors` 错误目录，**只注释、不改行为**）。
+每个错误都带默认 `nextAction`（`fix_input` / `retry` / `wait` / `ask_user` / `abort`）。
+元 Schema 在 [`schema/capability.schema.json`](schema/capability.schema.json)，编辑器可据此补全；`registerFile` / `registerDir` 直接加载 JSON/YAML。
+完整说明见 [docs/SCHEMA.md](docs/SCHEMA.md)。
+
 ## 场景（Scenarios）
 
 一个能力常有几种用法（例如 5-pro：文生图 / 图层拆分 / 图生透明），各自的必填、可选、禁用字段不同。
@@ -110,14 +120,14 @@ SDK 不用 `allOf / if / then`，而是让每种用法拥有自己的**扁平 Sc
 
 ## 能力 Schema
 
-`capabilities/` 下是真实能力的 Schema 与验证记录，可作为写新能力的参照：
-`seedream-5-pro.ts`（✅ 真实调用验证：文生图、图生图、图层拆分、RGBA）。
-说明与网关实测规则见 [capabilities/README.md](capabilities/README.md)。
+`capabilities/` 下是真实能力的定义与验证记录，可作为写新能力的参照：一个能力一个目录，`capability.json` 是权威定义（纯数据，也可写 YAML），
+`CAPABILITY.md` 由定义生成，`fixtures/` 是真实响应固件。目前有 `image.seedream-5-pro`（✅ 真实调用验证：文生图、图生图、图层拆分、RGBA）。
+约定与新增流程见 [capabilities/README.md](capabilities/README.md)。
 
 ## 开发
 
 ```
-npm test        # 220 个用例，使用本地 mock 厂商（test/mock-vendor.ts）
+npm test        # 282 个用例，使用本地 mock 厂商（test/mock-vendor.ts）
 npm run build
 ```
 
@@ -125,7 +135,7 @@ npm run build
 
 - **永远不要把密钥写进 Schema、测试或配置文件。** 密钥只通过 `SecretProvider`（如 `envSecrets()`）在发请求时取用，不会落库，响应与日志里出现的密钥明文也会被打码。
 - `scripts/live-*.ts` 会真实调用并产生费用，密钥通过环境变量传入：`CINDY_LLM_API_KEY=... npm run live:seedream-pro`。
-- 仓库里的 `capabilities/*.ts` 是示例/测试 Schema，默认 `BASE_URL` 指向作者测试用的网关，请用 `config` 覆盖成你自己的地址。
+- 仓库里的 `capabilities/*/capability.json` 是示例/测试定义，默认 `BASE_URL` 指向作者测试用的网关，请用 `config` 覆盖成你自己的地址。
 
 ## 许可证
 
