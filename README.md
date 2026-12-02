@@ -4,6 +4,8 @@ Schema 驱动的统一异步执行器（TypeScript，嵌入式，SQLite 持久�
 开发者用 Schema 声明能力；调用方传符合 Schema 的参数，**立即拿到一个 uuid taskId**；
 无论上游是同步还是异步，都在后台推进，通过 `get / wait / list / cancel` 查询。
 
+整体结构图见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)（分层、执行通道、一次任务的时序、任务状态、运行环境）。
+
 ```ts
 import { createExecutor, SqliteStore, defineCapability, envSecrets } from "async-exec";
 
