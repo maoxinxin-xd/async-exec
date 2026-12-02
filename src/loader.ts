@@ -181,7 +181,7 @@ export function checkEvidence(def: CapabilityDef, baseDir: string): string[] {
 }
 
 /** 顶层键的规范顺序：让 capability.json 的 diff 稳定、读起来像一份说明书 */
-const KEY_ORDER = ["$schema", "schemaVersion", "id", "version", "status", "tags", "description", "config", "input", "scenarios", "intentMap", "rules", "errors", "verified", "http", "completion", "output", "policy"];
+const KEY_ORDER = ["$schema", "schemaVersion", "id", "version", "status", "tags", "description", "config", "secrets", "input", "scenarios", "intentMap", "rules", "errors", "verified", "execution", "http", "completion", "output", "policy"];
 
 /**
  * 导出规范化 JSON（2 空格缩进、顶层键按固定顺序、`x-` 键排在最后、末尾换行）。

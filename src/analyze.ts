@@ -1,5 +1,6 @@
 import { collectRefs, refToString, tagText, type RefUse } from "./template-lang.js";
 import type { CapabilityDef, HttpRequestDef, JsonSchema } from "./types.js";
+import { execKey, execOf } from "./execution.js";
 import { project, scenarioNames } from "./scenario.js";
 import { introducesProps, isPlainObject } from "./util.js";
 
@@ -88,9 +89,9 @@ export function analyzeCapability(def: CapabilityDef): { errors: string[]; repor
   const uses: RefUse[] = [];
 
   const requests: Array<[string, HttpRequestDef | undefined, boolean]> = [
-    ["http.submit", def.http.submit, false],
-    ["http.poll", def.http.poll, true],
-    ["http.cancel", def.http.cancel, true],
+    [`${execKey(def)}.submit`, execOf(def).submit, false],
+    [`${execKey(def)}.poll`, execOf(def).poll, true],
+    [`${execKey(def)}.cancel`, execOf(def).cancel, true],
   ];
 
   for (const [name, req, allowRemoteId] of requests) {
@@ -147,7 +148,18 @@ export function analyzeCapability(def: CapabilityDef): { errors: string[]; repor
 
   for (const u of uses) {
     if (u.ref.kind === "secret") {
-      secrets.add(u.ref.name);
+      const name = u.ref.name;
+      secrets.add(name);
+      const sd = def.secrets?.[name];
+      if (!sd) {
+        errors.push(`${u.where}: ${tagText(u.ref)} is not declared; add it under "secrets" in the capability (secrets: { ${name}: { description: "…" } })`);
+      } else if (!u.ref.optional && sd.required === false) {
+        const key = `secret.${name}`;
+        if (!warned.has(key)) {
+          warned.add(key);
+          warnings.push(`{{secret.${name}}} (${u.where}) may be absent at runtime: it is declared optional. Use {{secret.${name}?}} or make it required`);
+        }
+      }
       continue;
     }
     if (u.ref.kind === "config") {
@@ -236,6 +248,11 @@ export function analyzeCapability(def: CapabilityDef): { errors: string[]; repor
   } else if (c.result !== undefined) errors.push("completion.result must be a path string or a { field: path | { const } } map");
   if (c.error !== undefined) checkExtractPath(c.error, "completion.error", errors);
   if (c.progress !== undefined) checkExtractPath(c.progress, "completion.progress", errors);
+
+  // ── 声明了但没用到的密钥（提示） ──
+  for (const name of Object.keys(def.secrets ?? {})) {
+    if (!secrets.has(name)) warnings.push(`secrets.${name} is declared but never referenced by any request template`);
+  }
 
   // ── 声明了但没用到的配置（提示） ──
   for (const name of Object.keys(declared)) {

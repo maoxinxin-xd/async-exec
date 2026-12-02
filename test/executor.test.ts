@@ -26,6 +26,7 @@ const mk = async (...args: Parameters<typeof makeExec>) => {
 // ───── 能力定义 ─────
 const syncCap = (): CapabilityDef => ({
   id: "img.sync",
+  secrets: { KEY: { description: "测试密钥" } },
   input: {
     type: "object",
     required: ["prompt"],
@@ -185,7 +186,7 @@ describe("轮询能力", () => {
   });
 
   it("提交响应里找不到 remoteId → unknown（上游已接单但无法追踪）", async () => {
-    const cap = pollCap({ id: "noid", http: { submit: { method: "POST", url: `${vendor.base}/noid` }, poll: pollCap().http.poll } });
+    const cap = pollCap({ id: "noid", http: { submit: { method: "POST", url: `${vendor.base}/noid` }, poll: pollCap().http!.poll } });
     const { ex } = await mk([cap]);
     const t = (await ex.wait((await ex.submit("noid", { prompt: "x" })).taskId, { timeoutMs: 3000 }))!;
     assert.equal(t.status, "unknown");
@@ -275,7 +276,7 @@ describe("重试与结果不明（不盲目重发）", () => {
     await new Promise<void>((r) => probe.listen(0, "127.0.0.1", r));
     const port = (probe.address() as import("node:net").AddressInfo).port;
     await new Promise((r) => probe.close(r));
-    cap.http.submit.url = `http://127.0.0.1:${port}/x`;
+    cap.http!.submit.url = `http://127.0.0.1:${port}/x`;
     cap.id = "refused";
     const { ex } = await mk([cap]);
     const t = (await ex.wait((await ex.submit("refused", { x: 1 })).taskId, { timeoutMs: 4000 }))!;
@@ -387,9 +388,9 @@ describe("并发 / 去重 / 列表 / 保留", () => {
 
 describe("密钥不落库", () => {
   it("任务记录（含 debug 快照）里没有密钥明文", async () => {
-    const leaky: CapabilityDef = { ...syncCap(), id: "leaky", http: { submit: { ...syncCap().http.submit, url: `${vendor.base}/sync` } } };
+    const leaky: CapabilityDef = { ...syncCap(), id: "leaky", http: { submit: { ...syncCap().http!.submit, url: `${vendor.base}/sync` } } };
     // 让上游把密钥回显到响应里，验证 debug 脱敏
-    leaky.http.submit.body = { prompt: "{{input.prompt}}", token: "{{secret.KEY}}" };
+    leaky.http!.submit.body = { prompt: "{{input.prompt}}", token: "{{secret.KEY}}" };
     const { ex, store } = await mk([leaky], { secrets });
     const { taskId } = await ex.submit("leaky", { prompt: "a" });
     await ex.wait(taskId, { timeoutMs: 3000 });

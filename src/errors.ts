@@ -28,8 +28,8 @@ export class TemplateError extends Error {
 }
 
 export class SecretNotFoundError extends Error {
-  constructor(name: string) {
-    super(`Secret "${name}" is not available`);
+  constructor(name: string, description?: string) {
+    super(`Secret "${name}" is not available${description ? ` (${description})` : ""}; provide it through the SecretProvider`);
     this.name = "SecretNotFoundError";
   }
 }
@@ -39,5 +39,13 @@ export class TemplateSyntaxError extends TemplateError {
   constructor(message: string) {
     super(message);
     this.name = "TemplateSyntaxError";
+  }
+}
+
+/** 对账（resolve）的调用有误：任务不存在、不是 unknown、参数不合法、结果不符合 output Schema 等 */
+export class ResolveError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ResolveError";
   }
 }

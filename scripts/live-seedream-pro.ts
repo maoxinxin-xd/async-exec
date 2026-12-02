@@ -70,6 +70,13 @@ const on = (k: string) => (want.size === 0 ? k !== "E" : want.has(k)); // E 单�
 // 直接从权威定义 capability.json 加载（和任何其他语言/调用方拿到的是同一份）
 const ex = await createExecutor({ store: new SqliteStore(":memory:"), secrets: envSecrets(), config: envConfig("SEEDREAM_") }, [loadCapability("capabilities/image.seedream-5-pro/capability.json")]);
 
+const sv = await ex.verifySecrets(); // 启动时先检查密钥是否齐全（只报名字，不碰值）
+console.log(sv.ok ? "密钥检查：齐全 ✓" : `密钥检查：缺失 ${sv.missing.map((m) => `${m.secret}（${m.description ?? ""}）`).join(", ")}`);
+if (!sv.ok) {
+  ex.stop();
+  process.exit(1);
+}
+
 async function go(label: string, scenario: "generate" | "layers" | "rgba", params: unknown, fixture?: string): Promise<Task> {
   const t0 = Date.now();
   const { taskId } = await ex.submit(`image.seedream-5-pro#${scenario}`, params);

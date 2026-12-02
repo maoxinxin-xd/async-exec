@@ -36,7 +36,9 @@ export const capabilityMetaSchema = {
   title: "async-exec capability definition",
   description: "Portable, pure-data definition of a capability for async-exec. Keys starting with `x-` are free for developers.",
   type: "object",
-  required: ["id", "input", "http", "completion"],
+  required: ["id", "input", "completion"],
+  // execution 与它的简写 http 二选一（缺少时由注册检查给出更友好的提示）
+  not: { required: ["execution", "http"] },
   additionalProperties: false,
   patternProperties: EXT,
   properties: {
@@ -54,10 +56,19 @@ export const capabilityMetaSchema = {
     rules: { type: "array", items: { anyOf: [str, { $ref: "#/definitions/rule" }] } },
     errors: { type: "array", items: { $ref: "#/definitions/errorRule" } },
     verified: { $ref: "#/definitions/verified" },
+    secrets: { type: "object", propertyNames: { pattern: "^[A-Za-z_][A-Za-z0-9_]*$" }, additionalProperties: { $ref: "#/definitions/secretDecl" } },
+    execution: {
+      type: "object",
+      required: ["submit"],
+      additionalProperties: false,
+      description: "How the capability is executed. driver defaults to \"http\" (the only built-in driver).",
+      properties: { driver: { enum: ["http"] }, submit: { $ref: "#/definitions/httpRequest" }, poll: { $ref: "#/definitions/poll" }, cancel: { $ref: "#/definitions/httpRequest" } },
+    },
     http: {
       type: "object",
       required: ["submit"],
       additionalProperties: false,
+      description: "Shorthand for `execution` with driver http. Use one or the other.",
       properties: { submit: { $ref: "#/definitions/httpRequest" }, poll: { $ref: "#/definitions/poll" }, cancel: { $ref: "#/definitions/httpRequest" } },
     },
     completion: { $ref: "#/definitions/completion" },
@@ -105,6 +116,11 @@ export const capabilityMetaSchema = {
         idempotent: { type: "boolean" }, idempotencyKeyHeader: str, rejectOn5xx: { type: "boolean" },
         maxSubmitAttempts: posNum, retryBaseMs: posNum, retryMaxMs: posNum, maxPollFailures: posNum, concurrency: posNum,
       },
+    },
+    secretDecl: {
+      type: "object",
+      additionalProperties: false,
+      properties: { description: { type: "string" }, required: { type: "boolean", description: "Default true." } },
     },
     configDecl: {
       type: "object",

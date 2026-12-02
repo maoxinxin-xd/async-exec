@@ -74,10 +74,31 @@ export interface Task {
   error?: TaskError;
   /** 取消时远端是否确实收到并接受了取消 */
   remoteCancelled?: boolean;
+  /** 若该任务曾是 `unknown` 并经人工/外部核对后被 resolve()，这里记录结论与审计信息 */
+  resolution?: Resolution;
   createdAt: number;
   updatedAt: number;
   finishedAt?: number;
 }
+
+/** 对账结论（见 Executor.resolve） */
+export interface Resolution {
+  outcome: "succeeded" | "failed" | "track";
+  note?: string;
+  by?: string;
+  at: number;
+}
+
+/**
+ * 对 `unknown` 任务的核对结论。SDK 无法自己判断“上游到底执行没有”，只能由人或外部对账流程到上游核对后告知：
+ *  - succeeded：确认已成功，并提供结果（按 output Schema 校验）
+ *  - failed：确认上游**没有**执行（也没计费），可以安全地重新提交；必须写明依据
+ *  - track：确认上游有这个任务（给出 remoteId），接上继续轮询（仅轮询模式的能力）
+ */
+export type ResolveInput =
+  | { outcome: "succeeded"; result: unknown; note?: string; by?: string }
+  | { outcome: "failed"; note: string; by?: string }
+  | { outcome: "track"; remoteId: string; note?: string; by?: string };
 
 // ───────────────────────── 能力定义（Schema） ─────────────────────────
 
@@ -272,6 +293,22 @@ export interface ResultHook {
   run(result: any, ctx: { body: any; input: any; scenario?: string; taskId: string }): unknown | Promise<unknown>;
 }
 
+/** 密钥声明。值永远不在定义里，只在发请求时从 SecretProvider 取。 */
+export interface SecretDecl {
+  /** 给人看的说明：是什么密钥、去哪里拿。缺失时的报错会带上它 */
+  description?: string;
+  /** 缺省 true。false 表示可选（引用时写 `{{secret.X?}}`） */
+  required?: boolean;
+}
+
+export interface ExecutionDef {
+  /** 缺省 "http" */
+  driver?: "http";
+  submit: HttpRequestDef;
+  poll?: PollDef;
+  cancel?: HttpRequestDef;
+}
+
 export interface CapabilityDef {
   /** 元 Schema 地址，给编辑器补全/校验用；SDK 忽略其值 */
   $schema?: string;
@@ -308,11 +345,15 @@ export interface CapabilityDef {
    * 只补充调用方/部署层没给的字段。
    */
   intentMap?: Record<string, Record<string, Record<string, unknown>>>;
-  http: {
-    submit: HttpRequestDef;
-    poll?: PollDef;
-    cancel?: HttpRequestDef;
-  };
+  /**
+   * 执行方式（权威写法）。`driver` 目前只有 "http"，为将来接入其他执行方式（CLI、MCP、gRPC…）留口。
+   * 与 `http` 二选一。
+   */
+  execution?: ExecutionDef;
+  /** `execution`（driver 为 http）的简写，二选一。 */
+  http?: Omit<ExecutionDef, "driver">;
+  /** 声明用到的密钥（与 `config` 对称）：用 `{{secret.NAME}}` 引用的密钥必须先在这里声明。 */
+  secrets?: Record<string, SecretDecl>;
   completion: CompletionDef;
   policy?: Policy;
 }
@@ -342,6 +383,7 @@ export interface TaskRecord {
   result?: unknown;
   error?: TaskError;
   remoteCancelled?: boolean;
+  resolution?: Resolution;
   /** 最近一次上游响应（已脱敏、已截断），用于排查 */
   debug?: unknown;
   submitAttempts: number;

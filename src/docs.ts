@@ -69,6 +69,13 @@ export function renderCapabilityMarkdown(def: CapabilityDef): string {
     L.push("");
   }
 
+  // ── 密钥 ──
+  if (def.secrets && Object.keys(def.secrets).length) {
+    L.push("## 密钥", "", "值永远不在定义里，只在发请求时从 SecretProvider 取。", "", "| 名称 | 必填 | 说明 |", "|---|---|---|");
+    for (const [k, c] of Object.entries(def.secrets)) L.push(`| ${code(k)} | ${c.required === false ? "" : "是"} | ${cell(c.description)} |`);
+    L.push("");
+  }
+
   // ── 配置 ──
   if (def.config && Object.keys(def.config).length) {
     L.push("## 部署配置", "", "| 名称 | 类型 | 缺省 | 说明 |", "|---|---|---|---|");

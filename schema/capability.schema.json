@@ -7,9 +7,14 @@
   "required": [
     "id",
     "input",
-    "http",
     "completion"
   ],
+  "not": {
+    "required": [
+      "execution",
+      "http"
+    ]
+  },
   "additionalProperties": false,
   "patternProperties": {
     "^x-": {}
@@ -112,12 +117,46 @@
     "verified": {
       "$ref": "#/definitions/verified"
     },
+    "secrets": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/secretDecl"
+      }
+    },
+    "execution": {
+      "type": "object",
+      "required": [
+        "submit"
+      ],
+      "additionalProperties": false,
+      "description": "How the capability is executed. driver defaults to \"http\" (the only built-in driver).",
+      "properties": {
+        "driver": {
+          "enum": [
+            "http"
+          ]
+        },
+        "submit": {
+          "$ref": "#/definitions/httpRequest"
+        },
+        "poll": {
+          "$ref": "#/definitions/poll"
+        },
+        "cancel": {
+          "$ref": "#/definitions/httpRequest"
+        }
+      }
+    },
     "http": {
       "type": "object",
       "required": [
         "submit"
       ],
       "additionalProperties": false,
+      "description": "Shorthand for `execution` with driver http. Use one or the other.",
       "properties": {
         "submit": {
           "$ref": "#/definitions/httpRequest"
@@ -352,6 +391,19 @@
         "concurrency": {
           "type": "number",
           "exclusiveMinimum": 0
+        }
+      }
+    },
+    "secretDecl": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean",
+          "description": "Default true."
         }
       }
     },

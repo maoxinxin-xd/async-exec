@@ -100,6 +100,14 @@ Seedream 5.0 pro：文生图、单图生图、多图（2–10）融合、图层�
 }
 ```
 
+## 密钥
+
+值永远不在定义里，只在发请求时从 SecretProvider 取。
+
+| 名称 | 必填 | 说明 |
+|---|---|---|
+| `CINDY_LLM_API_KEY` | 是 | Cindy LLM 网关的 API Key（在网关里申请）。 |
+
 ## 部署配置
 
 | 名称 | 类型 | 缺省 | 说明 |
@@ -139,7 +147,7 @@ Seedream 5.0 pro：文生图、单图生图、多图（2–10）融合、图层�
 | `native-route-not-enabled` | status 400 · contains "model-bound resource" | 全部 | `ask_user` 不要重提 | 网关尚未为这把密钥/这个模型开通原生通道，请联系网关管理员。不要重试。 |
 | `auth` | status 401/403 | 全部 | `ask_user` | 密钥无效或没有权限，请检查 CINDY_LLM_API_KEY。 |
 | `rate-limited` | status 429 | 全部 | `wait` | 触发限流（默认 50 IPM）。SDK 已按 Retry-After 退避重试，仍失败请稍后再试。 |
-| `outcome-unknown-5xx` | status 500/502/503/504 | 全部 |  | 结果不明：上游可能已经接单并计费。不要重新提交；请先向用户确认，或到上游核对用量。 |
+| `outcome-unknown-5xx` | status 500/502/503/504 | 全部 |  | 结果不明：上游可能已经接单并计费。不要重新提交；请先到上游核对用量，再用 SDK 的 resolve() 给这个任务一个结论（成功 / 确认没执行）。 |
 
 ## 验证状态
 

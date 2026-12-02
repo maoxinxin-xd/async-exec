@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   result TEXT,
   error TEXT,
   remote_cancelled INTEGER,
+  resolution TEXT,
   debug TEXT,
   submit_attempts INTEGER NOT NULL DEFAULT 0,
   poll_count INTEGER NOT NULL DEFAULT 0,
@@ -55,6 +56,7 @@ const FIELDS: Array<[keyof TaskRecord, string, Kind]> = [
   ["result", "result", "json"],
   ["error", "error", "json"],
   ["remoteCancelled", "remote_cancelled", "bool"],
+  ["resolution", "resolution", "json"],
   ["debug", "debug", "json"],
   ["submitAttempts", "submit_attempts", "num"],
   ["pollCount", "poll_count", "num"],
@@ -131,6 +133,7 @@ export class SqliteStore implements Store {
   private migrate(): void {
     const cols = this.db.prepare("PRAGMA table_info(tasks)").all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === "scenario")) this.db.exec("ALTER TABLE tasks ADD COLUMN scenario TEXT");
+    if (!cols.some((c) => c.name === "resolution")) this.db.exec("ALTER TABLE tasks ADD COLUMN resolution TEXT");
     this.db.exec("DROP INDEX IF EXISTS uq_tasks_client_req");
     this.db.exec(INDEX_CLIENT_REQ);
   }

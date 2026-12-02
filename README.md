@@ -106,6 +106,9 @@ const task = await ex.wait(taskId, { timeoutMs: 30_000 }); // 或自己轮询 ex
 （`completion.result` 映射，或最后手段的结果钩子）、计费怎么标注（`x-billing` 等 `x-*` 自定义字段，SDK 原样保留、不解释）、
 规则文字（`rules`，带 `enforcedBy`、验证日期与证据）、错误怎么向人/agent 解释（`errors` 错误目录，**只注释、不改行为**）。
 每个错误都带默认 `nextAction`（`fix_input` / `retry` / `wait` / `ask_user` / `abort`）。
+密钥必须先在 `secrets` 里声明（只有名字与说明），启动时 `await executor.verifySecrets()` 检查是否齐全（只报名字、不返回值）；
+执行方式写 `execution`（`driver` 目前只有 `http`，`http` 是它的简写）。
+结果不明（`unknown`）的任务**绝不自动重发**，出口是人/外部到上游核对后调用 `executor.resolve()`：确认成功（带结果）、确认没执行（可安全重提）、或接上远端任务继续轮询，并留下审计记录。
 元 Schema 在 [`schema/capability.schema.json`](schema/capability.schema.json)，编辑器可据此补全；`registerFile` / `registerDir` 直接加载 JSON/YAML。
 完整说明见 [docs/SCHEMA.md](docs/SCHEMA.md)。
 
@@ -127,7 +130,7 @@ SDK 不用 `allOf / if / then`，而是让每种用法拥有自己的**扁平 Sc
 ## 开发
 
 ```
-npm test        # 282 个用例，使用本地 mock 厂商（test/mock-vendor.ts）
+npm test        # 313 个用例，使用本地 mock 厂商（test/mock-vendor.ts）
 npm run build
 ```
 

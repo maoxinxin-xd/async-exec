@@ -21,6 +21,7 @@ afterEach(() => {
 
 const cap = (over: Partial<CapabilityDef> = {}): CapabilityDef => ({
   id: "t",
+  secrets: { K: {} },
   input: { type: "object", properties: { a: { type: "string" } } },
   http: { submit: { method: "POST", url: "https://h.example.com/x", headers: { Authorization: "Bearer {{secret.K}}" }, body: "{{input}}" } },
   completion: { mode: "sync" },

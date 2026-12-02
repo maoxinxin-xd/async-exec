@@ -5,6 +5,7 @@ import { lookupInput } from "../src/analyze.js";
 
 const base = (over: Partial<CapabilityDef> = {}): CapabilityDef => ({
   id: "t",
+  secrets: { KEY: {} },
   input: {
     type: "object",
     required: ["prompt"],
@@ -41,7 +42,7 @@ const errorsOf = (def: CapabilityDef): string => {
   assert.fail("expected CapabilityError");
 };
 const withBody = (body: unknown, extra: Partial<CapabilityDef> = {}): CapabilityDef =>
-  base({ http: { submit: { method: "POST", url: "https://h.example/v1", body } }, ...extra });
+  base({ http: { submit: { method: "POST", url: "https://h.example/v1", headers: { Authorization: "Bearer {{secret.KEY}}" }, body } }, ...extra });
 
 describe("微语言：合法语法", () => {
   const ok: Array<[string, string]> = [
@@ -223,6 +224,7 @@ describe("注册报告", () => {
   it("给出去重排序的入参引用与密钥清单", () => {
     const r = reg(
       base({
+        secrets: { A_KEY: {}, B_KEY: {} },
         http: {
           submit: { method: "POST", url: "https://h.example", headers: { A: "{{secret.B_KEY}}", C: "{{secret.A_KEY}}" }, body: { x: "{{input.prompt}}", y: "{{input.prompt}}", z: "{{input.opts.a?}}" } },
         },
@@ -258,7 +260,7 @@ describe("运行时与静态检查一致", () => {
   it("运行时遇到非法模板（旧快照/绕过注册）按 CONFIG 失败，而不是崩溃", async () => {
     const { createExecutor } = await import("../src/index.js");
     const store = new SqliteStore(":memory:");
-    const ex = await createExecutor({ store });
+    const ex = await createExecutor({ store, secrets: () => "fake-secret-0001" });
     // 绕过 register，直接塞一个非法定义的任务记录
     const def = withBody({ a: "{{#if x}}" });
     store.insert({
@@ -267,7 +269,7 @@ describe("运行时与静态检查一致", () => {
       createdAt: 1, updatedAt: 1,
     });
     ex.stop();
-    const ex2 = await createExecutor({ store });
+    const ex2 = await createExecutor({ store, secrets: () => "fake-secret-0001" });
     const t = (await ex2.wait("00000000-0000-7000-8000-000000000001", { timeoutMs: 2000 }))!;
     assert.equal(t.status, "failed");
     assert.equal(t.error!.code, "CONFIG");

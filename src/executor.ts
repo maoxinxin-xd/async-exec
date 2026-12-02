@@ -1,8 +1,9 @@
 import { EventEmitter } from "node:events";
 import { annotate, defaultNextAction, normalizeRules, type MatchCtx } from "./catalog.js";
+import { execOf } from "./execution.js";
 import { loadCapability, loadCapabilityDir } from "./loader.js";
 import type { CapabilityReport } from "./analyze.js";
-import { CapabilityError, CapabilityNotFoundError, ScenarioError, SecretNotFoundError, TemplateError } from "./errors.js";
+import { CapabilityError, CapabilityNotFoundError, ResolveError, ScenarioError, SecretNotFoundError, TemplateError } from "./errors.js";
 import {
   buildRequest,
   classifyFetchError,
@@ -43,6 +44,8 @@ import {
   type TaskError,
   type TaskRecord,
   type TaskStatus,
+  type Resolution,
+  type ResolveInput,
   type ResultHook,
   type ValidationHook,
 } from "./types.js";
@@ -119,6 +122,7 @@ export function toPublic(r: TaskRecord): Task {
     result: r.result,
     error: r.error,
     remoteCancelled: r.remoteCancelled,
+    resolution: r.resolution,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
     finishedAt: r.finishedAt,
@@ -202,6 +206,27 @@ export class Executor extends EventEmitter {
   /** 加载并注册 `<dir>/*​/capability.(json|yaml)` 下的全部能力 */
   registerDir(dir: string): Array<{ id: string; file: string; report: CapabilityReport }> {
     return loadCapabilityDir(dir).map(({ def, file }) => ({ id: def.id, file, report: this.register(def) }));
+  }
+
+  /**
+   * 检查所有已注册能力声明的必填密钥，SecretProvider 是否都能提供。适合启动时调用，早一点发现缺密钥。
+   * **只返回缺失的名字（和说明），从不返回密钥的值。**
+   */
+  async verifySecrets(): Promise<{ ok: boolean; missing: Array<{ capabilityId: string; secret: string; description?: string }> }> {
+    const missing: Array<{ capabilityId: string; secret: string; description?: string }> = [];
+    const cache = new Map<string, boolean>();
+    for (const def of this.caps.values()) {
+      for (const [name, decl] of Object.entries(def.secrets ?? {})) {
+        if (decl.required === false) continue;
+        let has = cache.get(name);
+        if (has === undefined) {
+          const v = await this.secrets(name);
+          cache.set(name, (has = v !== undefined && v !== ""));
+        }
+        if (!has) missing.push({ capabilityId: def.id, secret: name, ...(decl.description ? { description: decl.description } : {}) });
+      }
+    }
+    return { ok: missing.length === 0, missing };
   }
 
   // ───────────────────────── 生命周期 ─────────────────────────
@@ -312,6 +337,77 @@ export class Executor extends EventEmitter {
       this.dispatch();
     }
     return { taskId: rec.id };
+  }
+
+  /**
+   * 人工/外部对账：给一个 `unknown`（结果不明）的任务一个确定的结论。
+   *
+   * SDK 无法自己判断“上游到底执行没有”（那会重复计费或丢结果），只能由人或外部对账流程到上游核对后告知：
+   *  - `succeeded`：确认已成功，并提供结果（按 output Schema 校验，不符则抛 ResolveError、不改任务）
+   *  - `failed`：确认上游**没有**执行，可以安全重新提交；必须写 `note` 说明依据
+   *  - `track`：确认上游有这个任务（给 `remoteId`），接上继续轮询（仅轮询模式的能力）
+   *
+   * 只能作用于 `unknown`；结论与审计信息（`note`、`by`、时间）记在 `task.resolution`。
+   * 用 `list({ status: "unknown" })` 找出待对账的任务。
+   */
+  async resolve(taskId: string, input: ResolveInput): Promise<Task> {
+    if (this.stopped || !this.started) throw new Error("Executor is not running");
+    const rec = await this.store.get(taskId);
+    if (!rec) throw new ResolveError(`Task "${taskId}" not found`);
+    if (rec.status !== "unknown") throw new ResolveError(`Task "${taskId}" is "${rec.status}"; only tasks in "unknown" can be resolved`);
+    if (!isPlainObject(input)) throw new ResolveError("resolve() needs { outcome, … }");
+    for (const [k, max] of [["note", 2000], ["by", 200]] as const) {
+      const v = (input as Record<string, unknown>)[k];
+      if (v !== undefined && (typeof v !== "string" || v.length > max)) throw new ResolveError(`${k} must be a string of at most ${max} characters`);
+    }
+    const at = this.now();
+    const resolution: Resolution = { outcome: input.outcome, at, ...(input.note !== undefined ? { note: input.note } : {}), ...(input.by !== undefined ? { by: input.by } : {}) };
+    const def = rec.capabilitySnapshot;
+
+    let patch: Partial<Omit<TaskRecord, "id">>;
+    switch (input.outcome) {
+      case "succeeded": {
+        if (input.result === undefined) throw new ResolveError('outcome "succeeded" needs a result');
+        let result: unknown;
+        try {
+          result = clone(input.result);
+        } catch {
+          throw new ResolveError("result is not JSON-serializable");
+        }
+        const { validateOutput } = compile(def, rec.scenario);
+        if (validateOutput && !validateOutput(result)) throw new ResolveError(`result does not match the output schema: ${formatAjvErrors(validateOutput.errors)}`);
+        patch = { status: "succeeded", result, progress: 1, error: undefined, finishedAt: at };
+        break;
+      }
+      case "failed": {
+        if (typeof input.note !== "string" || !input.note.trim()) throw new ResolveError('outcome "failed" needs a note saying how you confirmed the upstream did not execute it');
+        patch = {
+          status: "failed",
+          error: { code: "UPSTREAM_REJECTED", message: `Reconciled as not executed upstream: ${input.note.trim()}`, retryable: true, acceptedByUpstream: false, nextAction: "retry" },
+          finishedAt: at,
+        };
+        break;
+      }
+      case "track": {
+        if (def.completion.mode !== "poll") throw new ResolveError('outcome "track" only applies to poll-mode capabilities (this one is sync)');
+        if (typeof input.remoteId !== "string" || !input.remoteId.trim()) throw new ResolveError('outcome "track" needs the upstream remoteId');
+        patch = {
+          status: "running", remoteId: input.remoteId.trim(), error: undefined, finishedAt: undefined, submitting: false,
+          pollCount: 0, pollFailures: 0, nextPollAt: at, deadlineAt: at + resolvePolicy(def).deadlineMs,
+        };
+        break;
+      }
+      default:
+        throw new ResolveError(`unknown outcome "${String((input as { outcome?: unknown }).outcome)}" (use succeeded, failed or track)`);
+    }
+
+    const done = await this.save(taskId, { ...patch, resolution }, ["unknown"]);
+    if (!done) throw new ResolveError(`Task "${taskId}" changed while resolving; read it again`);
+    if (input.outcome === "track") {
+      this.acquireSlot(taskId, rec.capabilityId);
+      this.schedulePoll(taskId, 0);
+    }
+    return toPublic(done);
   }
 
   /** 说明卡：`inputSchema` 就是校验用的那份（场景下已合并为扁平 Schema，没有 allOf/if/then）。地址不存在返回 undefined。 */
@@ -609,7 +705,7 @@ export class Executor extends EventEmitter {
         config: (name) => cfg[name],
         secret: async (name) => {
           const v = await this.secrets(name);
-          if (v === undefined) throw new SecretNotFoundError(name);
+          if (v === undefined) throw new SecretNotFoundError(name, def.secrets?.[name]?.description);
           used.add(v);
           return v;
         },
@@ -636,7 +732,7 @@ export class Executor extends EventEmitter {
     let req;
     try {
       const extra = pol.idempotencyKeyHeader ? { [pol.idempotencyKeyHeader]: rec.id } : {};
-      req = await buildRequest(def.http.submit, ctx, extra);
+      req = await buildRequest(execOf(def).submit, ctx, extra);
     } catch (e) {
       if (e instanceof TemplateError || e instanceof SecretNotFoundError) {
         return { kind: "fatal", error: mkErr("CONFIG", e.message, false) };
@@ -698,7 +794,7 @@ export class Executor extends EventEmitter {
       return;
     }
     const remoteId = String(raw);
-    const poll = { ...POLL_DEFAULTS, ...(def.http.poll ?? {}) };
+    const poll = { ...POLL_DEFAULTS, ...(execOf(def).poll ?? {}) };
     const saved = await this.save(
       rec.id,
       { status: "running", submitting: false, remoteId, debug, nextPollAt: this.now() + poll.intervalMs },
@@ -731,7 +827,7 @@ export class Executor extends EventEmitter {
   }
 
   private pollDelay(def: CapabilityDef, pollCount: number): number {
-    const p = { ...POLL_DEFAULTS, ...(def.http.poll ?? {}) };
+    const p = { ...POLL_DEFAULTS, ...(execOf(def).poll ?? {}) };
     const base = Math.min(p.maxIntervalMs, p.intervalMs * p.backoff ** pollCount);
     return Math.max(1, base * (0.9 + this.random() * 0.2));
   }
@@ -761,7 +857,7 @@ export class Executor extends EventEmitter {
     const { ctx, used } = this.makeCtx({ input: rec.input, taskId: rec.id, remoteId: rec.remoteId }, def);
     let req;
     try {
-      req = await buildRequest(def.http.poll!, ctx);
+      req = await buildRequest(execOf(def).poll!, ctx);
     } catch (e) {
       await this.finish(id, "failed", { error: mkErr("CONFIG", (e as Error).message, true) }, ["running"]);
       return;
@@ -915,11 +1011,12 @@ export class Executor extends EventEmitter {
   /** 尽力而为的远端取消；返回远端是否确认接受 */
   private async sendRemoteCancel(rec: TaskRecord): Promise<boolean> {
     const def = rec.capabilitySnapshot;
-    if (!def.http.cancel || !rec.remoteId) return false;
+    const cancelDef = execOf(def).cancel;
+    if (!cancelDef || !rec.remoteId) return false;
     try {
       const pol = resolvePolicy(def);
       const { ctx } = this.makeCtx({ input: rec.input, taskId: rec.id, remoteId: rec.remoteId }, def);
-      const req = await buildRequest(def.http.cancel, ctx);
+      const req = await buildRequest(cancelDef, ctx);
       const res = await send(req, this.fetchImpl, AbortSignal.timeout(pol.cancelTimeoutMs));
       return res.status >= 200 && res.status < 300;
     } catch (e) {

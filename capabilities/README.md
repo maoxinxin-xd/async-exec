@@ -37,4 +37,5 @@ ex.registerDir("capabilities");              // 加载并注册每个目录里�
 2. 每个场景写一个 `example`：注册时会按该场景完整校验，示例写错直接拒绝注册。
 3. 用真实调用验证（脚本写在 `scripts/`），把脱敏后的响应存到 `fixtures/`，作为 `rules` / `verified` 的证据。
 4. 把踩到的坑写成 `rules`（带 `enforcedBy`、`verified`、`evidence`），把上游的错误写进 `errors`（`hint`、`nextAction`）。
-5. 计费等业务字段放 `x-*`；需要自己算结果里的字段才用结果钩子（最后手段，不可移植）。
+5. 在 `secrets` 里声明用到的密钥（名字与说明，值不进定义）；执行方式写 `execution`（`driver` 缺省 http）；启动时调用 `executor.verifySecrets()` 早点发现缺密钥。
+6. 计费等业务字段放 `x-*`；需要自己算结果里的字段才用结果钩子（最后手段，不可移植）。

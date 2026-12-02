@@ -3,6 +3,7 @@ import addFormatsModule from "ajv-formats";
 import { createHash } from "node:crypto";
 import { analyzeCapability, checkExtractPath, type CapabilityReport } from "./analyze.js";
 import { checkCatalog } from "./catalog.js";
+import { DRIVERS, execKey, execOf } from "./execution.js";
 import { validateMeta } from "./meta-schema.js";
 import { SCENARIO_NAME, closest, explainUnknownField, project, scenarioNames } from "./scenario.js";
 import { CapabilityError } from "./errors.js";
@@ -192,13 +193,21 @@ export function validateCapability(def: CapabilityDef): CapabilityReport {
     if (needMethod && !METHODS.has(String(r.method))) p.push(`${name}.method must be one of ${[...METHODS].join("/")}`);
     if (typeof r.url !== "string" || !r.url) p.push(`${name}.url must be a non-empty string`);
   };
-  checkReq("http.submit", def.http?.submit);
+  // execution 与简写 http 二选一
+  const exec = def.execution ?? def.http;
+  const ek = execKey(def);
+  if (def.execution && def.http) p.push('use either "execution" or its shorthand "http", not both');
+  else if (!exec) p.push('"execution" is required (or its shorthand "http")');
+  if (def.execution?.driver !== undefined && !(DRIVERS as readonly string[]).includes(def.execution.driver)) {
+    p.push(`execution.driver "${String(def.execution.driver)}" is not supported (available: ${DRIVERS.join(", ")})`);
+  }
+  checkReq(`${ek}.submit`, exec?.submit);
 
   const c = def.completion;
   if (!isPlainObject(c) || (c.mode !== "sync" && c.mode !== "poll")) {
     p.push('completion.mode must be "sync" or "poll"');
   } else if (c.mode === "poll") {
-    checkReq("http.poll", def.http?.poll);
+    checkReq(`${ek}.poll`, exec?.poll);
     if (!c.remoteId) p.push("completion.remoteId (JSONPath) is required in poll mode");
     if (!c.status || !c.status.path || !isPlainObject(c.status.map) || Object.keys(c.status.map).length === 0) {
       p.push("completion.status.{path,map} is required in poll mode");
@@ -208,7 +217,8 @@ export function validateCapability(def: CapabilityDef): CapabilityReport {
       if (c.status.default !== undefined && !ok.has(c.status.default)) p.push("completion.status.default must be running|succeeded|failed");
     }
   }
-  if (def.http?.cancel) checkReq("http.cancel", def.http.cancel);
+  if (exec?.cancel) checkReq(`${ek}.cancel`, exec.cancel);
+  checkSecrets(def, p);
 
   checkScenarios(def, p);
   checkHooks(def, p);
@@ -411,5 +421,27 @@ function checkHooks(def: CapabilityDef, p: string[]): void {
     if (typeof v.description !== "string" || v.description.trim().length < 10) {
       p.push(`hooks.${k}.description is required (≥10 characters): a code hook is invisible to agents, so say in plain words what it does`);
     }
+  }
+}
+
+const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function checkSecrets(def: CapabilityDef, p: string[]): void {
+  if (def.secrets === undefined) return;
+  if (!isPlainObject(def.secrets)) return void p.push("secrets must be an object of declarations");
+  for (const [name, raw] of Object.entries(def.secrets)) {
+    const at = `secrets.${name}`;
+    if (!SECRET_NAME.test(name)) p.push(`${at}: name must match /^[A-Za-z_][A-Za-z0-9_]*$/`);
+    if (!isPlainObject(raw)) {
+      p.push(`${at} must be an object`);
+      continue;
+    }
+    for (const k of Object.keys(raw)) {
+      if (k === "description" || k === "required") continue;
+      const sug = closest(k, ["description", "required"]);
+      p.push(`${at}: unknown key "${k}"${sug ? ` — did you mean "${sug}"?` : ""}`);
+    }
+    if (raw.description !== undefined && typeof raw.description !== "string") p.push(`${at}.description must be a string`);
+    if (raw.required !== undefined && typeof raw.required !== "boolean") p.push(`${at}.required must be boolean`);
   }
 }

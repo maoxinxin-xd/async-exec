@@ -75,6 +75,11 @@ export const seedream5Pro = defineCapability({
     },
   },
 
+  // ───────────────────────── 密钥声明（值永远不在定义里，只在发请求时从 SecretProvider 取） ─────────────────────────
+  secrets: {
+    CINDY_LLM_API_KEY: { description: "Cindy LLM 网关的 API Key（在网关里申请）。" },
+  },
+
   // ───────────────────────── 共享入参（各场景在此基础上增量） ─────────────────────────
   input: {
     type: "object",
@@ -204,7 +209,7 @@ export const seedream5Pro = defineCapability({
     { id: "native-route-not-enabled", match: { status: 400, contains: "model-bound resource" }, hint: "网关尚未为这把密钥/这个模型开通原生通道，请联系网关管理员。不要重试。", nextAction: "ask_user", retryable: false },
     { id: "auth", match: { status: [401, 403] }, hint: "密钥无效或没有权限，请检查 CINDY_LLM_API_KEY。", nextAction: "ask_user" },
     { id: "rate-limited", match: { status: 429 }, hint: "触发限流（默认 50 IPM）。SDK 已按 Retry-After 退避重试，仍失败请稍后再试。", nextAction: "wait" },
-    { id: "outcome-unknown-5xx", match: { status: [500, 502, 503, 504] }, hint: "结果不明：上游可能已经接单并计费。不要重新提交；请先向用户确认，或到上游核对用量。" },
+    { id: "outcome-unknown-5xx", match: { status: [500, 502, 503, 504] }, hint: "结果不明：上游可能已经接单并计费。不要重新提交；请先到上游核对用量，再用 SDK 的 resolve() 给这个任务一个结论（成功 / 确认没执行）。" },
   ],
 
   // ───────────────────────── 验证状态 ─────────────────────────
@@ -275,8 +280,9 @@ export const seedream5Pro = defineCapability({
     },
   },
 
-  // ───────────────────────── HTTP ─────────────────────────
-  http: {
+  // ───────────────────────── 执行方式（driver 目前只有 http） ─────────────────────────
+  execution: {
+    driver: "http",
     submit: {
       method: "POST",
       url: `{{config.BASE_URL}}${IMAGES_PATH}`,

@@ -19,7 +19,7 @@ NAME   = [A-Za-z_][A-Za-z0-9_]*
 |---|---|
 | `{{input}}` | 整个（补全默认值后的）入参 |
 | `{{input.a.b}}` `{{input.images.0}}` | 入参里的路径；数组用数字下标 |
-| `{{secret.NAME}}` | 由 `SecretProvider` 提供，不落库 |
+| `{{secret.NAME}}` | 由 `SecretProvider` 提供，不落库；须先在能力的 `secrets` 里声明（见 [SCHEMA.md](SCHEMA.md#密钥-secrets)） |
 | `{{config.NAME}}` | 部署期配置（非密钥），如 base URL；须在能力的 `config` 里声明，见下 |
 | `{{taskId}}` | 本任务 id（可用作幂等键） |
 | `{{remoteId}}` | 上游任务 id，**仅 poll / cancel 请求可用** |
@@ -97,6 +97,7 @@ createExecutor({
   严格模式下未声明字段会被拒绝，所以这样的引用永远不可能有值，必然是写错了。
   路径会逐层检查，并指出具体哪一层不存在。
 - `{{remoteId}}` 出现在提交请求里。
+- `{{secret.X}}` 引用了能力里没有声明的密钥（`secrets`）；声明了没用到只给警告。
 - `{{config.X}}` 引用了能力里没有声明的配置；配置声明本身写错；必填配置没提供、类型/`pattern`/`enum` 不符。
 - `url` 的字面前缀不是 `http://` / `https://`（整串是单个引用除外）。
 - 提取路径（`completion.remoteId / status.path / result / error / progress`）不在支持的子集内。

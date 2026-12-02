@@ -18,6 +18,11 @@
       "description": "网关根地址，如 https://llm-api.cindy.com.cn；不要带结尾斜杠或查询串。"
     }
   },
+  "secrets": {
+    "CINDY_LLM_API_KEY": {
+      "description": "Cindy LLM 网关的 API Key（在网关里申请）。"
+    }
+  },
   "input": {
     "type": "object",
     "description": "官方请求体中各场景共有的字段。未声明的字段一律拒绝（上游会静默忽略未知字段，所以这里宁可报错）。",
@@ -505,7 +510,7 @@
           504
         ]
       },
-      "hint": "结果不明：上游可能已经接单并计费。不要重新提交；请先向用户确认，或到上游核对用量。"
+      "hint": "结果不明：上游可能已经接单并计费。不要重新提交；请先到上游核对用量，再用 SDK 的 resolve() 给这个任务一个结论（成功 / 确认没执行）。"
     }
   ],
   "verified": {
@@ -519,7 +524,8 @@
       "test/seedream-pro.test.ts"
     ]
   },
-  "http": {
+  "execution": {
+    "driver": "http",
     "submit": {
       "method": "POST",
       "url": "{{config.BASE_URL}}/volcengine/api/v3/images/generations",
