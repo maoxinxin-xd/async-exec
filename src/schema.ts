@@ -1,14 +1,14 @@
-import { Ajv, type ValidateFunction } from "ajv";
-import addFormatsModule from "ajv-formats";
-import { createHash } from "node:crypto";
+import { onValidatorEngineChange, validatorEngine, type Validator } from "./validation.js";
 import { analyzeCapability, checkExtractPath, type CapabilityReport } from "./analyze.js";
 import { checkCatalog } from "./catalog.js";
-import { DRIVERS, execKey, execOf } from "./execution.js";
+import type { DriverRegistry } from "./driver.js";
+import { builtinRegistry } from "./drivers/index.js";
+import { execKey, execOf } from "./execution.js";
 import { validateMeta } from "./meta-schema.js";
 import { SCENARIO_NAME, closest, explainUnknownField, project, scenarioNames } from "./scenario.js";
 import { CapabilityError } from "./errors.js";
 import type { CapabilityDef, ConfigDecl, ConfigValue, JsonSchema, Policy } from "./types.js";
-import { introducesProps, isPlainObject } from "./util.js";
+import { hashString, introducesProps, isPlainObject } from "./util.js";
 
 export const POLICY_DEFAULTS = {
   submitTimeoutMs: 60_000,
@@ -35,7 +35,7 @@ export function resolvePolicy(def: CapabilityDef): ResolvedPolicy {
 export const capabilityVersion = (def: CapabilityDef): string => def.version ?? "1";
 
 export function hashDef(def: CapabilityDef): string {
-  return createHash("sha1").update(JSON.stringify(def)).digest("hex");
+  return hashString(JSON.stringify(def));
 }
 
 /** 类型辅助，运行时原样返回 */
@@ -79,33 +79,15 @@ export function strictify(schema: JsonSchema): JsonSchema {
   return node;
 }
 
-// ───────────── Ajv 实例与编译 ─────────────
-
-function makeAjv(useDefaults: boolean): Ajv {
-  const ajv = new Ajv({
-    allErrors: true,
-    useDefaults,
-    coerceTypes: false,
-    strictSchema: true,
-    strictTypes: false,
-    strictTuples: false,
-    strictRequired: false,
-  });
-  const addFormats = ((addFormatsModule as any).default ?? addFormatsModule) as (a: Ajv) => void;
-  addFormats(ajv);
-  ajv.addFormat("artifact", true); // 标记“素材引用”字段，供 ArtifactHooks 使用
-  return ajv;
-}
-
-const inputAjv = makeAjv(true);
-const outputAjv = makeAjv(false);
+// ───────────── 编译（经可替换的校验引擎，见 validation.ts） ─────────────
 
 export interface Compiled {
-  validateInput: ValidateFunction;
-  validateOutput?: ValidateFunction;
+  validateInput: Validator;
+  validateOutput?: Validator;
 }
 
 const cache = new Map<string, Compiled>();
+onValidatorEngineChange(() => cache.clear());
 
 /** 编译某场景（无场景的能力传 undefined）的入参校验器与输出校验器，按定义内容缓存 */
 export function compile(def: CapabilityDef, scenario?: string): Compiled {
@@ -113,8 +95,8 @@ export function compile(def: CapabilityDef, scenario?: string): Compiled {
   const hit = cache.get(key);
   if (hit) return hit;
   const compiled: Compiled = {
-    validateInput: inputAjv.compile(strictify(project(def, scenario).schema)),
-    validateOutput: def.output ? outputAjv.compile(def.output) : undefined,
+    validateInput: validatorEngine().compile(strictify(project(def, scenario).schema), "input"),
+    validateOutput: def.output ? validatorEngine().compile(def.output, "output") : undefined,
   };
   if (cache.size > 500) cache.clear();
   cache.set(key, compiled);
@@ -139,7 +121,7 @@ export interface InputIssue {
  *  - 枚举列出合法值；缺必填说清哪个字段；
  *  - 根部未知字段说明它在哪些场景可用 / 由哪个场景自动设置 / “你是不是想写 …”。
  */
-export function explainInputErrors(errors: ValidateFunction["errors"], def: CapabilityDef, scenario?: string): InputIssue[] {
+export function explainInputErrors(errors: Validator["errors"], def: CapabilityDef, scenario?: string): InputIssue[] {
   const own = visibleFields(def, scenario);
   const out: InputIssue[] = [];
   const seen = new Set<string>();
@@ -168,7 +150,7 @@ export function explainInputErrors(errors: ValidateFunction["errors"], def: Capa
   return out;
 }
 
-export function formatAjvErrors(errors: ValidateFunction["errors"]): string {
+export function formatAjvErrors(errors: Validator["errors"]): string {
   return (errors ?? [])
     .map((e) => `${e.instancePath || "(root)"} ${e.message ?? "invalid"}${e.params && "additionalProperty" in e.params ? ` "${String(e.params.additionalProperty)}"` : ""}`)
     .join("; ");
@@ -178,7 +160,11 @@ export function formatAjvErrors(errors: ValidateFunction["errors"]): string {
 
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 
-export function validateCapability(def: CapabilityDef): CapabilityReport {
+/** 未指定时使用的 driver 表：官方内置（http、cindy-media） */
+export const DEFAULT_DRIVERS: DriverRegistry = builtinRegistry();
+
+export function validateCapability(def: CapabilityDef, opts: { drivers?: DriverRegistry } = {}): CapabilityReport {
+  const drivers = opts.drivers ?? DEFAULT_DRIVERS;
   const p: string[] = [];
   if (!def || typeof def !== "object") throw new CapabilityError("Capability must be an object");
   if (typeof def.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(def.id)) {
@@ -188,26 +174,17 @@ export function validateCapability(def: CapabilityDef): CapabilityReport {
   if (!isPlainObject(def.input) || (def.input as any).type !== "object") p.push('input must be a JSON Schema with type: "object"');
   if (def.output !== undefined && !isPlainObject(def.output)) p.push("output must be a JSON Schema object");
 
-  const checkReq = (name: string, r: any, needMethod = true) => {
-    if (!isPlainObject(r)) return p.push(`${name} is required`);
-    if (needMethod && !METHODS.has(String(r.method))) p.push(`${name}.method must be one of ${[...METHODS].join("/")}`);
-    if (typeof r.url !== "string" || !r.url) p.push(`${name}.url must be a non-empty string`);
-  };
   // execution 与简写 http 二选一
   const exec = def.execution ?? def.http;
   const ek = execKey(def);
   if (def.execution && def.http) p.push('use either "execution" or its shorthand "http", not both');
   else if (!exec) p.push('"execution" is required (or its shorthand "http")');
-  if (def.execution?.driver !== undefined && !(DRIVERS as readonly string[]).includes(def.execution.driver)) {
-    p.push(`execution.driver "${String(def.execution.driver)}" is not supported (available: ${DRIVERS.join(", ")})`);
-  }
-  checkReq(`${ek}.submit`, exec?.submit);
+  else if (!isPlainObject(exec)) p.push(`${ek} must be an object`);
 
   const c = def.completion;
   if (!isPlainObject(c) || (c.mode !== "sync" && c.mode !== "poll")) {
     p.push('completion.mode must be "sync" or "poll"');
   } else if (c.mode === "poll") {
-    checkReq(`${ek}.poll`, exec?.poll);
     if (!c.remoteId) p.push("completion.remoteId (JSONPath) is required in poll mode");
     if (!c.status || !c.status.path || !isPlainObject(c.status.map) || Object.keys(c.status.map).length === 0) {
       p.push("completion.status.{path,map} is required in poll mode");
@@ -217,7 +194,13 @@ export function validateCapability(def: CapabilityDef): CapabilityReport {
       if (c.status.default !== undefined && !ok.has(c.status.default)) p.push("completion.status.default must be running|succeeded|failed");
     }
   }
-  if (exec?.cancel) checkReq(`${ek}.cancel`, exec.cancel);
+  // driver 自己校验 execution 段（字段形状、是否支持该完成模式等）
+  if (exec && isPlainObject(exec) && !(def.execution && def.http)) {
+    const e = execOf(def);
+    const driver = drivers.get(e.driver);
+    if (!driver) p.push(`${ek}.driver "${e.driver}" is not supported (available: ${[...drivers.keys()].join(", ")})`);
+    else p.push(...driver.validate(e, { label: ek, mode: isPlainObject(c) ? (c.mode as "sync" | "poll") : undefined }));
+  }
   checkSecrets(def, p);
 
   checkScenarios(def, p);
@@ -259,7 +242,7 @@ export function validateCapability(def: CapabilityDef): CapabilityReport {
   if (schemaProblems.length) throw new CapabilityError(`Invalid JSON Schema in capability "${def.id}"`, schemaProblems);
 
   // 静态检查：模板语法、引用是否存在于入参 Schema、intentMap 自洽、提取路径合法
-  const { errors, report } = analyzeCapability(def);
+  const { errors, report } = analyzeCapability(def, drivers);
   if (errors.length) throw new CapabilityError(`Invalid capability "${def.id}"`, errors);
   report.scenarios = def.scenarios ? Object.keys(def.scenarios) : [];
   report.portable = !def.hooks?.validate && !def.hooks?.result;

@@ -150,15 +150,15 @@ describe("execution：权威写法，http 是它的简写", () => {
     assert.equal(t1.status, "succeeded");
   });
   it("driver 可省略（缺省 http）；显式写 http 也行", () => {
-    const { driver: _d, ...noDriver } = asExecution(cap()).execution!;
-    reg({ ...asExecution(cap()), execution: noDriver });
+    const { driver: _d, ...noDriver } = asExecution(cap()).execution as Record<string, unknown>;
+    reg({ ...asExecution(cap()), execution: noDriver as CapabilityDef["execution"] });
     reg(asExecution(cap()));
   });
   it("两个都写 / 都不写 / 不支持的 driver → 拒绝，提示清楚", () => {
     assert.match(errOf(() => reg({ ...asExecution(cap()), http: cap().http })), /use either "execution" or its shorthand "http", not both/);
     const { http: _h, ...none } = cap();
     assert.match(errOf(() => reg(none as CapabilityDef)), /"execution" is required \(or its shorthand "http"\)/);
-    assert.match(errOf(() => reg({ ...asExecution(cap()), execution: { driver: "cli", submit: cap().http!.submit } as any })), /execution\.driver "cli" is not supported \(available: http\)/);
+    assert.match(errOf(() => reg({ ...asExecution(cap()), execution: { driver: "cli", submit: cap().http!.submit } as any })), /execution\.driver "cli" is not supported \(available: http, cindy-media\)/);
   });
   it("报错里的位置跟着作者写的键走：execution.… 或 http.…", () => {
     const badUrl = (d: CapabilityDef) => errOf(() => reg(d));

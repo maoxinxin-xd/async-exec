@@ -128,27 +128,66 @@
     },
     "execution": {
       "type": "object",
-      "required": [
-        "submit"
-      ],
-      "additionalProperties": false,
-      "description": "How the capability is executed. driver defaults to \"http\" (the only built-in driver).",
+      "description": "How the capability is executed. driver defaults to \"http\". Official drivers: http, cindy-media. Third-party drivers must be named x-… and validate their own fields.",
       "properties": {
         "driver": {
-          "enum": [
-            "http"
+          "anyOf": [
+            {
+              "enum": [
+                "http",
+                "cindy-media"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^x-[a-z0-9][a-z0-9-]{0,61}$"
+            }
           ]
-        },
-        "submit": {
-          "$ref": "#/definitions/httpRequest"
-        },
-        "poll": {
-          "$ref": "#/definitions/poll"
-        },
-        "cancel": {
-          "$ref": "#/definitions/httpRequest"
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "anyOf": [
+              {
+                "not": {
+                  "required": [
+                    "driver"
+                  ]
+                }
+              },
+              {
+                "required": [
+                  "driver"
+                ],
+                "properties": {
+                  "driver": {
+                    "const": "http"
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "$ref": "#/definitions/httpExecution"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "driver"
+            ],
+            "properties": {
+              "driver": {
+                "const": "cindy-media"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/definitions/cindyMediaExecution"
+          }
+        }
+      ]
     },
     "http": {
       "type": "object",
@@ -181,6 +220,67 @@
     }
   },
   "definitions": {
+    "httpExecution": {
+      "type": "object",
+      "required": [
+        "submit"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "driver": {
+          "const": "http"
+        },
+        "submit": {
+          "$ref": "#/definitions/httpRequest"
+        },
+        "poll": {
+          "$ref": "#/definitions/poll"
+        },
+        "cancel": {
+          "$ref": "#/definitions/httpRequest"
+        }
+      }
+    },
+    "cindyMediaExecution": {
+      "type": "object",
+      "required": [
+        "driver",
+        "submit"
+      ],
+      "additionalProperties": false,
+      "description": "Cindy plugin host media_request. Synchronous operations only for now.",
+      "properties": {
+        "driver": {
+          "const": "cindy-media"
+        },
+        "submit": {
+          "type": "object",
+          "required": [
+            "operation",
+            "model"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "operation": {
+              "enum": [
+                "image.generate",
+                "audio.speech"
+              ]
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "body": {
+              "type": [
+                "object",
+                "string"
+              ]
+            }
+          }
+        }
+      }
+    },
     "httpRequest": {
       "type": "object",
       "required": [

@@ -1,6 +1,6 @@
 # async-exec
 
-Schema 驱动的统一异步执行器（TypeScript，嵌入式，SQLite 持久化）。
+Schema 驱动的统一异步执行器（TypeScript，嵌入式，SQLite 持久化；也有可在浏览器/插件沙箱里运行的可移植核心）。
 开发者用 Schema 声明能力；调用方传符合 Schema 的参数，**立即拿到一个 uuid taskId**；
 无论上游是同步还是异步，都在后台推进，通过 `get / wait / list / cancel` 查询。
 
@@ -93,7 +93,7 @@ const task = await ex.wait(taskId, { timeoutMs: 30_000 }); // 或自己轮询 ex
 
 ## v1 边界
 
-- 仅 HTTP driver，完成方式仅 `sync` / `poll`（webhook 留到 v2）。
+- 内置 driver：`http`（sync / poll）与 `cindy-media`（sync）；第三方可按 `Driver` 接口接入（名字以 `x-` 开头）。webhook 留到 v2。
 - 没有代码钩子：需要逻辑的厂商暂不支持（计划用 `{{= … }}` 声明式表达式层，而不是代码）。
 - 单进程：文件库用 `<db>.lock` 防止并发打开；多进程共享需自行实现 `Store` 并加租约。
 - `unknown` 任务暂无“人工对账”接口。
@@ -107,9 +107,9 @@ const task = await ex.wait(taskId, { timeoutMs: 30_000 }); // 或自己轮询 ex
 规则文字（`rules`，带 `enforcedBy`、验证日期与证据）、错误怎么向人/agent 解释（`errors` 错误目录，**只注释、不改行为**）。
 每个错误都带默认 `nextAction`（`fix_input` / `retry` / `wait` / `ask_user` / `abort`）。
 密钥必须先在 `secrets` 里声明（只有名字与说明），启动时 `await executor.verifySecrets()` 检查是否齐全（只报名字、不返回值）；
-执行方式写 `execution`（`driver` 目前只有 `http`，`http` 是它的简写）。
+执行方式写 `execution`：`driver` 可以是 `http`（`http` 是它的简写）、`cindy-media`（Cindy 插件宿主的媒体直调），或按 `Driver` 接口接入的第三方 `x-*`。
 结果不明（`unknown`）的任务**绝不自动重发**，出口是人/外部到上游核对后调用 `executor.resolve()`：确认成功（带结果）、确认没执行（可安全重提）、或接上远端任务继续轮询，并留下审计记录。
-元 Schema 在 [`schema/capability.schema.json`](schema/capability.schema.json)，编辑器可据此补全；`registerFile` / `registerDir` 直接加载 JSON/YAML。
+元 Schema 在 [`schema/capability.schema.json`](schema/capability.schema.json)，编辑器可据此补全；`registerFile(executor, path)` / `registerDir(executor, dir)` 直接加载 JSON/YAML（Node 入口）。
 完整说明见 [docs/SCHEMA.md](docs/SCHEMA.md)。
 
 ## 场景（Scenarios）
@@ -124,13 +124,20 @@ SDK 不用 `allOf / if / then`，而是让每种用法拥有自己的**扁平 Sc
 ## 能力 Schema
 
 `capabilities/` 下是真实能力的定义与验证记录，可作为写新能力的参照：一个能力一个目录，`capability.json` 是权威定义（纯数据，也可写 YAML），
-`CAPABILITY.md` 由定义生成，`fixtures/` 是真实响应固件。目前有 `image.seedream-5-pro`（✅ 真实调用验证：文生图、图生图、图层拆分、RGBA）。
+`CAPABILITY.md` 由定义生成，`fixtures/` 是真实响应固件。目前有 `image.seedream-5-pro`（http 直连网关；✅ 真实调用验证：文生图、图生图、图层拆分、RGBA）和 `image.seedream-5-pro.cindy-media`（经 Cindy 插件宿主；✅ 经验证插件真实生成，字段边界经不计费探针确认）。两者同源但各自独立维护。
 约定与新增流程见 [capabilities/README.md](capabilities/README.md)。
+
+## 在插件沙箱里运行
+
+`import … from "async-exec/core"` 不依赖 Node：用 `MemoryStore` 存任务；沙箱禁止 `eval` 时，用构建期生成的预编译校验器
+（`generateStandaloneValidators` + `precompiledEngine`），结果与运行时 Ajv 一致。
+[`examples/cindy-plugin-seedream/`](examples/cindy-plugin-seedream/) 是一个完整的 Cindy 插件示例。详见 [docs/SCHEMA.md](docs/SCHEMA.md#执行方式-execution-与-driver)。
 
 ## 开发
 
 ```
-npm test        # 313 个用例，使用本地 mock 厂商（test/mock-vendor.ts）
+npm test        # 342 个用例，使用本地 mock 厂商（test/mock-vendor.ts）与模拟宿主
+npm run check:portable   # 可移植核心不得引入 Node 专属模块
 npm run build
 ```
 

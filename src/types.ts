@@ -301,13 +301,35 @@ export interface SecretDecl {
   required?: boolean;
 }
 
-export interface ExecutionDef {
+/** 官方 http driver 的执行定义 */
+export interface HttpExecutionDef {
   /** 缺省 "http" */
   driver?: "http";
   submit: HttpRequestDef;
   poll?: PollDef;
   cancel?: HttpRequestDef;
 }
+
+/** 官方 cindy-media driver：经 Cindy 插件宿主的 media_request 调用媒体模型（见 drivers/cindy-media.ts） */
+export interface CindyMediaExecutionDef {
+  driver: "cindy-media";
+  submit: {
+    /** 宿主支持的操作，如 image.generate */
+    operation: string;
+    /** Cindy AI 模型 ID（可写模板，如 {{config.MODEL}}） */
+    model: string;
+    /** 请求体模板（按该模型在 Cindy 通道里的 Guide） */
+    body?: unknown;
+  };
+}
+
+/** 第三方 driver：字段由该 driver 自己定义并校验 */
+export interface CustomExecutionDef {
+  driver: string;
+  [key: string]: unknown;
+}
+
+export type ExecutionDef = HttpExecutionDef | CindyMediaExecutionDef | CustomExecutionDef;
 
 export interface CapabilityDef {
   /** 元 Schema 地址，给编辑器补全/校验用；SDK 忽略其值 */
@@ -346,12 +368,12 @@ export interface CapabilityDef {
    */
   intentMap?: Record<string, Record<string, Record<string, unknown>>>;
   /**
-   * 执行方式（权威写法）。`driver` 目前只有 "http"，为将来接入其他执行方式（CLI、MCP、gRPC…）留口。
+   * 执行方式（权威写法）。`driver` 指名执行方式：内置 http；官方还提供 cindy-media；第三方可经 ExecutorOptions.drivers 注册。
    * 与 `http` 二选一。
    */
   execution?: ExecutionDef;
   /** `execution`（driver 为 http）的简写，二选一。 */
-  http?: Omit<ExecutionDef, "driver">;
+  http?: Omit<HttpExecutionDef, "driver">;
   /** 声明用到的密钥（与 `config` 对称）：用 `{{secret.NAME}}` 引用的密钥必须先在这里声明。 */
   secrets?: Record<string, SecretDecl>;
   completion: CompletionDef;

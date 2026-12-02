@@ -1,5 +1,7 @@
 import { collectRefs, refToString, tagText, type RefUse } from "./template-lang.js";
-import type { CapabilityDef, HttpRequestDef, JsonSchema } from "./types.js";
+import type { CapabilityDef, JsonSchema } from "./types.js";
+import type { DriverRegistry } from "./driver.js";
+import { builtinRegistry } from "./drivers/index.js";
 import { execKey, execOf } from "./execution.js";
 import { project, scenarioNames } from "./scenario.js";
 import { introducesProps, isPlainObject } from "./util.js";
@@ -83,35 +85,23 @@ export function lookupInput(schema: JsonSchema, path: string[]): Lookup {
 
 // ───────────── 主入口 ─────────────
 
-export function analyzeCapability(def: CapabilityDef): { errors: string[]; report: CapabilityReport } {
+export function analyzeCapability(def: CapabilityDef, drivers: DriverRegistry = builtinRegistry()): { errors: string[]; report: CapabilityReport } {
   const errors: string[] = [];
   const warnings: string[] = [];
   const uses: RefUse[] = [];
 
-  const requests: Array<[string, HttpRequestDef | undefined, boolean]> = [
-    [`${execKey(def)}.submit`, execOf(def).submit, false],
-    [`${execKey(def)}.poll`, execOf(def).poll, true],
-    [`${execKey(def)}.cancel`, execOf(def).cancel, true],
-  ];
-
-  for (const [name, req, allowRemoteId] of requests) {
-    if (!req) continue;
+  // 模板来自 driver：它知道 execution 里哪些值是模板、属于哪个阶段
+  const exec = execOf(def);
+  const driver = drivers.get(exec.driver);
+  for (const t of driver ? driver.templates(exec, execKey(def)) : []) {
     const local: RefUse[] = [];
-    collectRefs(req.url, `${name}.url`, local, errors);
-    collectRefs(req.headers, `${name}.headers`, local, errors);
-    collectRefs(req.query, `${name}.query`, local, errors);
-    collectRefs(req.body, `${name}.body`, local, errors);
+    collectRefs(t.value, t.where, local, errors);
     for (const u of local) {
-      if (u.ref.kind === "var" && u.ref.root === "remoteId" && !allowRemoteId) {
+      if (u.ref.kind === "var" && u.ref.root === "remoteId" && t.phase === "submit") {
         errors.push(`${u.where}: {{remoteId}} is only available in poll and cancel requests`);
       }
     }
     uses.push(...local);
-
-    // URL 的字面前缀必须是 http(s)://，或整串由一个引用提供
-    if (typeof req.url === "string" && !req.url.startsWith("{{") && !/^https?:\/\//i.test(req.url)) {
-      errors.push(`${name}.url must start with http:// or https:// (or be a single {{…}} reference), got "${req.url}"`);
-    }
   }
 
   // ── 入参引用 vs 入参 Schema ──

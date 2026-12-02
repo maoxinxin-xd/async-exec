@@ -1,0 +1,28 @@
+{
+  "channel": "cindy.send({ type: 'cindy-request', kind: 'media_request', operation: 'image.generate', model: 'bytedance-seed/seedream-5-pro', body })",
+  "host": "Cindy 0.1.155",
+  "date": "2026-12-02",
+  "note": "不计费探针：每次都带一个无法下载的 image URL 作为护栏，请求能走到上游但不会出图。只保留判断所需的字段；完整响应体未存档。",
+  "probes": [
+    {
+      "body": { "prompt": "<probe>", "image": "<unreachable url>" },
+      "reply": { "ok": true, "status": 400, "contentType": "application/json; charset=utf-8", "encoding": "utf8" },
+      "observed": "上游原生错误格式：参考图下载失败。说明宿主把上游状态码和响应体原样带回。"
+    },
+    {
+      "body": { "prompt": "<probe>", "image": "<unreachable url>", "layer_decomposition": true },
+      "reply": { "ok": true, "status": 400 },
+      "observed": "同样走到参考图下载失败：Guide 之外的原生字段被宿主透传，宿主不按 Guide 白名单拦截。"
+    },
+    {
+      "body": { "prompt": "<probe>", "image": "<unreachable url>", "guidance_scale": 5 },
+      "reply": { "ok": true, "status": 400 },
+      "excerpt": "the parameter guidance_scale is not supported by the current model"
+    },
+    {
+      "body": { "prompt": "<probe>", "image": "<unreachable url>", "sequential_image_generation": "auto" },
+      "reply": { "ok": true, "status": 400 },
+      "excerpt": { "code": 4000001, "msg": "sequential_image_generation is not supported by configured Seedream model" }
+    }
+  ]
+}

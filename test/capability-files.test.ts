@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, it } from "node:test";
 import {
   CapabilityError, Executor, SqliteStore, capabilityMetaSchema, checkEvidence, exportCapability, loadCapability, loadCapabilityDir,
-  parseCapability, renderCapabilityMarkdown, renderMetaSchemaJson, validateMeta, type CapabilityDef,
+  parseCapability, registerDir, registerFile, renderCapabilityMarkdown, renderMetaSchemaJson, validateMeta, type CapabilityDef,
 } from "../src/index.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -139,10 +139,10 @@ completion: { mode: sync }
       assert.deepEqual(loaded.map((l) => l.def.id), ["a", "b"]);
       assert.equal(loaded[0]!.dir, join(dir, "a-json"));
       const ex = new Executor({ store: new SqliteStore(":memory:") });
-      const regs = ex.registerDir(dir);
+      const regs = registerDir(ex, dir);
       assert.deepEqual(regs.map((r) => r.id), ["a", "b"]);
       assert.deepEqual(ex.listCapabilities().map((c) => c.address), ["a#s", "b"]);
-      assert.equal(ex.registerFile(join(dir, "b-yaml", "capability.yaml")).warnings.length >= 0, true);
+      assert.equal(registerFile(ex, join(dir, "b-yaml", "capability.yaml")).warnings.length >= 0, true);
     } finally {
       done();
     }

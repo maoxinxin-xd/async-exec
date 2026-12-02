@@ -98,7 +98,7 @@ export function parseRetryAfter(h: Headers, now: number): number | undefined {
   return Number.isFinite(t) ? Math.max(0, t - now) : undefined;
 }
 
-export const debugSnapshot = (r: HttpResult, redactFn: (s: string) => string) => ({
+export const debugSnapshot = (r: { status?: number; text: string }, redactFn: (s: string) => string) => ({
   status: r.status,
   body: redactFn(truncate(r.text, 8192)),
 });

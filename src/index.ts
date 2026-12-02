@@ -1,14 +1,5 @@
-export { Executor, createExecutor, envSecrets, envConfig, toPublic, type ExecutorOptions } from "./executor.js";
+/** Node 入口：可移植核心 + SQLite 存储 + 文件加载 + 预编译校验器生成 */
+export * from "./core.js";
 export { SqliteStore, type SqliteStoreOptions } from "./sqlite-store.js";
-export { defineCapability, strictify } from "./schema.js";
-export { analyzeCapability, type CapabilityReport } from "./analyze.js";
-export { parseTemplateString, parseRef, collectRefs, type Ref, type Segment } from "./template-lang.js";
-export { CapabilityError, CapabilityNotFoundError, ScenarioError, ResolveError, TemplateError, TemplateSyntaxError, SecretNotFoundError } from "./errors.js";
-export { parseAddress, addressOf, project, runChecks } from "./scenario.js";
-export { isTerminal, TERMINAL_STATUSES } from "./types.js";
-export type * from "./types.js";
-export { parseCapability, loadCapability, loadCapabilityDir, checkEvidence, exportCapability, CAPABILITY_FILE_NAMES, type LoadedCapability, type CapabilityFormat } from "./loader.js";
-export { capabilityMetaSchema, CAPABILITY_SCHEMA_URL, validateMeta } from "./meta-schema.js";
-export { renderCapabilityMarkdown, renderMetaSchemaJson } from "./docs.js";
-export { matchErrorRule, annotate, defaultNextAction, normalizeRules, NEXT_ACTIONS } from "./catalog.js";
-export { execOf, DRIVERS } from "./execution.js";
+export { loadCapability, loadCapabilityDir, registerFile, registerDir, checkEvidence, CAPABILITY_FILE_NAMES, type LoadedCapability } from "./loader.js";
+export { generateStandaloneValidators, schemasFor } from "./standalone.js";

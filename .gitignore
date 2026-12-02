@@ -7,3 +7,8 @@ dist
 .env.*
 .DS_Store
 *.log
+
+# 插件示例的构建产物（由 examples/cindy-plugin-seedream/build.ts 生成）
+examples/cindy-plugin-seedream/plugin/main.js
+examples/cindy-plugin-seedream/src/validators.generated.cjs
+*.cindy

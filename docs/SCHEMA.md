@@ -41,7 +41,7 @@ schema/
 
 - `npm run capabilities:build`：从 `capability.ts` 生成 `capability.json`、`CAPABILITY.md`，以及元 Schema。
 - `npm run capabilities:check`：只检查，有漂移就退出 1。测试里有同样的检查，所以**改了 TS 没重新生成，测试会红**。
-- 直接手写 `capability.json` / `.yaml` 也完全可以（不需要 TS）：`executor.registerFile(path)` / `executor.registerDir("capabilities")`。
+- 直接手写 `capability.json` / `.yaml` 也完全可以（不需要 TS）：`registerFile(executor, path)` / `registerDir(executor, "capabilities")`（Node 入口）。
 - 代码钩子**只能**在 TS 里：JSON/YAML 里出现 `hooks` 会被加载器直接拒绝。
 
 ## 顶层字段
@@ -63,7 +63,7 @@ schema/
 | `rules` | | 文字规则，带范围、谁保证、验证日期、证据（见下） |
 | `errors` | | 错误目录（见下） |
 | `verified` | | 验证状态与证据（见下） |
-| `execution` | ✅* | 执行方式：`driver`（目前只有 `http`）+ `submit` / `poll` / `cancel` 请求模板，见下 |
+| `execution` | ✅* | 执行方式：`driver`（`http` / `cindy-media` / 第三方 `x-*`）+ 该 driver 的键，见下 |
 | `http` | ✅* | `execution`（driver 为 http）的简写；与 `execution` **二选一** |
 | `completion` | ✅ | `sync` / `poll`，路径提取与结果映射（见下） |
 | `output` | | 任务结果的 JSON Schema（校验的是整形之后的结果） |
@@ -156,18 +156,76 @@ SDK 不定义"计费"。你想标注什么就写什么，SDK 原样保留、不�
 
 ## 执行方式 `execution` 与 `driver`
 
+`execution.driver` 决定这份能力**怎么执行**；其余键由该 driver 自己定义和校验。SDK 内置两个官方 driver：
+
+| driver | 用途 | 完成方式 | 定义里的键 |
+|---|---|---|---|
+| `http`（缺省） | 直接发 HTTP 请求 | sync / poll | `submit` / `poll` / `cancel` 请求模板 |
+| `cindy-media` | 在 Cindy 插件里经宿主的媒体直调（`media_request`） | sync | `submit: { operation, model, body }` |
+
 ```jsonc
 "execution": {
-  "driver": "http",              // 缺省 http；目前是唯一的内置 driver
+  "driver": "http",
   "submit": { "method": "POST", "url": "{{config.BASE_URL}}/v1/x", "headers": { "Authorization": "Bearer {{secret.API_KEY}}" }, "body": "{{input}}" },
   "poll":   { … },               // 仅轮询模式
   "cancel": { … }                // 可选
 }
+
+"execution": {
+  "driver": "cindy-media",
+  "submit": { "operation": "image.generate", "model": "bytedance-seed/seedream-5-pro", "body": "{{input}}" }
+}
 ```
 
 `http` 是 `execution`（driver 为 http）的简写，两者行为完全一致，二选一：新能力推荐写 `execution`。
-`driver` 是为将来接入非 HTTP 的执行方式（CLI、MCP、gRPC…）留的口：现在写其他值会在注册时报错并列出可用的 driver。
 报错里的位置跟着作者写的键走（`execution.submit.url` 或 `http.submit.url`）。
+
+**cindy-media**：网关地址、凭证与计费都由 Cindy 宿主管理，所以这类能力通常**没有** `config` 和 `secrets`；`model` 写在定义里、由宿主注入，
+不进请求体。插件清单需声明 `"cindy": { "models": ["media_request"] }` 并经用户安装审批，否则任务以 `CONFIG` 失败。
+宿主的回复分两类：`ok:true` 带上游的 `status` 与响应体（按与 http 相同的规则分类）；`ok:false` 带宿主错误码——
+权限/未声明 → `CONFIG`，账号/额度 → `AUTH`，限流 → `RATE_LIMIT`（自动退避重试），超时/结果不明 → `unknown`（不重发），
+原始错误码保留在 `error.details.hostErrorCode`，错误目录可用 `regex` 匹配 `"<错误码>: <信息>"`。
+目前只支持 sync；`operation` 限 `image.generate` / `audio.speech`。
+
+**同源也写两份**：即使两种执行方式背后是同一个网关（如 `image.seedream-5-pro` 与 `image.seedream-5-pro.cindy-media`），
+契约也各自独立维护——字段白名单、规则证据、错误目录都以那条通道自己的文档和实测为准，不共用定义。
+
+### 接入新的执行方式：`Driver` 接口
+
+```ts
+interface Driver {
+  name: string;                                   // 第三方必须以 x- 开头，如 x-grpc
+  validate(exec, { label, mode }): string[];       // 注册时校验 execution 的形状，返回问题列表
+  templates(exec, label): DriverTemplate[];        // 交给模板静态检查的模板（含位置与阶段）
+  supportsCancel(exec): boolean;
+  pollTiming(exec): PollTiming;
+  submit(exec, ctx): Promise<SubmitResult>;        // accepted / rejected / ambiguous / fatal / aborted
+  poll(exec, ctx): Promise<PollResult>;            // reply / transient / fatal / aborted
+  cancel(exec, ctx): Promise<boolean>;
+}
+createExecutor({ store, drivers: [myDriver] }, caps);
+```
+
+driver 只负责“发出去、拿回来、归类”：任务状态机、重试与幂等、`unknown` 不重发、结果提取与校验、错误目录注释都仍由 SDK 统一处理。
+`ctx` 里有渲染好模板所需的 `template()`、`signal`、`timeoutMs`、`redact()`；网关类 driver 可直接复用 `classifySubmitStatus` /
+`classifyPollStatus` 得到和 http 一致的状态码分类。同名可替换内置 driver（例如注入测试用的 `send`）；未注册的 driver 名在注册能力时报错并列出可用项。
+
+### 在受限沙箱里运行（如 Cindy 插件）
+
+`async-exec/core` 是不依赖 Node 的可移植入口（`npm run check:portable` 会以浏览器平台打包验证）：没有 SQLite 与文件加载，
+用 `MemoryStore` 存任务。沙箱若禁止 `eval`（CSP 无 `unsafe-eval`），Ajv 无法运行时编译，改用构建期预编译的校验器：
+
+```ts
+// 构建期（Node）
+import { generateStandaloneValidators } from "async-exec";
+const { code } = generateStandaloneValidators([myCapability]);   // 写成一个 CJS 模块，随插件打包
+// 运行期（沙箱）
+import { setValidatorEngine, precompiledEngine } from "async-exec/core";
+setValidatorEngine(precompiledEngine(validators));
+```
+
+预编译与运行时用同一套 Ajv 选项，校验结果和报错完全一致（有测试保证）；能力定义变了要重新生成，缺项时会明确报错。
+完整示例见 [`examples/cindy-plugin-seedream/`](../examples/cindy-plugin-seedream/)。
 
 ## 密钥 `secrets`
 

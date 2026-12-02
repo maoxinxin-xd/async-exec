@@ -1,19 +1,12 @@
-import { EventEmitter } from "node:events";
 import { annotate, defaultNextAction, normalizeRules, type MatchCtx } from "./catalog.js";
 import { execOf } from "./execution.js";
-import { loadCapability, loadCapabilityDir } from "./loader.js";
+import { Emitter } from "./emitter.js";
 import type { CapabilityReport } from "./analyze.js";
 import { CapabilityError, CapabilityNotFoundError, ResolveError, ScenarioError, SecretNotFoundError, TemplateError } from "./errors.js";
+import { DEFAULT_POLL_TIMING, taskError, type Driver, type DriverContext, type DriverRegistry, type DriverReply, type PollResult, type SubmitResult } from "./driver.js";
+import { builtinDrivers } from "./drivers/index.js";
+import { debugSnapshot } from "./http.js";
 import {
-  buildRequest,
-  classifyFetchError,
-  debugSnapshot,
-  parseRetryAfter,
-  send,
-  type HttpResult,
-} from "./http.js";
-import {
-  POLL_DEFAULTS,
   capabilityVersion,
   coerceConfig,
   compile,
@@ -70,6 +63,11 @@ export interface ExecutorOptions {
   /** 按能力 id 覆盖的配置 */
   capabilityConfig?: Record<string, Record<string, ConfigValue>>;
   artifacts?: ArtifactHooks;
+  /**
+   * 额外的执行方式（driver）。内置有 http；同名会替换内置实现（例如测试时注入假的 cindy-media 通道）。
+   * 能力定义里 `execution.driver` 指名使用哪一个。
+   */
+  drivers?: Driver[];
   /** 全局最大在途任务数，默认 32 */
   maxConcurrency?: number;
   /** 终态任务保留时长，默认 30 天 */
@@ -80,7 +78,7 @@ export interface ExecutorOptions {
 }
 
 type SubmitOutcome =
-  | { kind: "accepted"; res: HttpResult; used: Set<string> }
+  | { kind: "accepted"; reply: DriverReply; used: Set<string> }
   | { kind: "rejected"; error: TaskError; retry: boolean; retryAfterMs?: number; debug?: unknown; match?: MatchCtx }
   | { kind: "ambiguous"; error: TaskError; debug?: unknown; match?: MatchCtx }
   | { kind: "fatal"; error: TaskError }
@@ -89,7 +87,7 @@ type SubmitOutcome =
 const DAY = 86_400_000;
 
 /** 从环境变量收集配置：只取以 prefix 开头的变量，并去掉前缀。例：envConfig("MYAPP_") 读 MYAPP_BASE_URL → { BASE_URL } */
-export const envConfig = (prefix = "", env: NodeJS.ProcessEnv = process.env): Record<string, string> => {
+export const envConfig = (prefix = "", env: Record<string, string | undefined> = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {}): Record<string, string> => {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(env)) if (v !== undefined && k.startsWith(prefix) && k.length > prefix.length) out[k.slice(prefix.length)] = v;
   return out;
@@ -98,14 +96,9 @@ export const envConfig = (prefix = "", env: NodeJS.ProcessEnv = process.env): Re
 export const envSecrets =
   (prefix = ""): SecretProvider =>
   (name) =>
-    process.env[`${prefix}${name}`];
+    (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env[`${prefix}${name}`];
 
-const mkErr = (
-  code: ErrorCode,
-  message: string,
-  acceptedByUpstream: TaskError["acceptedByUpstream"],
-  extra: Partial<TaskError> = {},
-): TaskError => ({ code, message, retryable: false, acceptedByUpstream, nextAction: defaultNextAction(code), ...extra });
+const mkErr = taskError;
 
 const extensionsOf = (o: object): Record<string, unknown> => Object.fromEntries(Object.entries(o).filter(([k]) => k.startsWith("x-")));
 
@@ -129,10 +122,10 @@ export function toPublic(r: TaskRecord): Task {
   };
 }
 
-export class Executor extends EventEmitter {
+export class Executor extends Emitter {
   private readonly store: Store;
   private readonly secrets: SecretProvider;
-  private readonly fetchImpl: typeof fetch;
+  private readonly drivers: DriverRegistry;
   private readonly defaults: Record<string, Record<string, unknown>>;
   private readonly artifacts: ArtifactHooks;
   private readonly config: Record<string, ConfigValue>;
@@ -159,7 +152,16 @@ export class Executor extends EventEmitter {
     this.setMaxListeners(0);
     this.store = opts.store;
     this.secrets = opts.secrets ?? (() => undefined);
-    this.fetchImpl = opts.fetch ?? fetch;
+    const reg = new Map<string, Driver>();
+    for (const d of builtinDrivers(opts)) reg.set(d.name, d);
+    for (const d of opts.drivers ?? []) {
+      // 同名替换官方实现（例如测试注入）；新增的第三方 driver 必须在 x- 命名空间里，外部契约只认官方 driver 的形状
+      if (!reg.has(d.name) && !/^x-[a-z0-9][a-z0-9-]{0,61}$/.test(d.name)) {
+        throw new Error(`Custom driver "${d.name}" must be named x-… (official drivers: ${[...reg.keys()].join(", ")})`);
+      }
+      reg.set(d.name, d);
+    }
+    this.drivers = reg;
     this.defaults = opts.defaults ?? {};
     this.artifacts = opts.artifacts ?? {};
     this.config = opts.config ?? {};
@@ -175,7 +177,7 @@ export class Executor extends EventEmitter {
 
   /** 注册能力。定义有问题（语法、引用不存在等）会抛 CapabilityError；可疑之处通过返回值与 logger 报告。 */
   register(def: CapabilityDef): CapabilityReport {
-    const report = validateCapability(def);
+    const report = validateCapability(def, { drivers: this.drivers });
     const { problems } = this.resolveConfig(def);
     if (problems.length) throw new CapabilityError(`Invalid configuration for capability "${def.id}"`, problems);
     const existing = this.caps.get(def.id);
@@ -196,16 +198,6 @@ export class Executor extends EventEmitter {
     else this.hooks.delete(def.id);
     for (const w of report.warnings) this.log({ level: "warn", msg: "capability warning", capabilityId: def.id, warning: w });
     return report;
-  }
-
-  /** 从 `.json` / `.yaml` 文件加载并注册 */
-  registerFile(file: string): CapabilityReport {
-    return this.register(loadCapability(file));
-  }
-
-  /** 加载并注册 `<dir>/*​/capability.(json|yaml)` 下的全部能力 */
-  registerDir(dir: string): Array<{ id: string; file: string; report: CapabilityReport }> {
-    return loadCapabilityDir(dir).map(({ def, file }) => ({ id: def.id, file, report: this.register(def) }));
   }
 
   /**
@@ -265,7 +257,7 @@ export class Executor extends EventEmitter {
     };
     sweep();
     this.housekeeping = setInterval(sweep, 3_600_000);
-    this.housekeeping.unref();
+    (this.housekeeping as { unref?: () => void }).unref?.(); // 只在 Node 下有；浏览器沙箱里是数字句柄
     this.dispatch();
   }
 
@@ -647,7 +639,7 @@ export class Executor extends EventEmitter {
 
       switch (out.kind) {
         case "accepted":
-          await this.onAccepted(rec, def, out.res, out.used);
+          await this.onAccepted(rec, def, out.reply, out.used);
           return;
         case "fatal":
           await this.finish(id, "failed", { error: out.error });
@@ -729,63 +721,53 @@ export class Executor extends EventEmitter {
       }
     }
     const { ctx, used } = this.makeCtx({ input, taskId: rec.id }, def);
-    let req;
+    const driver = this.driverOf(def);
+    const timeoutMs = Math.max(1, Math.min(pol.submitTimeoutMs, deadlineAt - this.now()));
+    let r: SubmitResult;
     try {
-      const extra = pol.idempotencyKeyHeader ? { [pol.idempotencyKeyHeader]: rec.id } : {};
-      req = await buildRequest(execOf(def).submit, ctx, extra);
+      r = await driver.submit(execOf(def) as Record<string, unknown>, this.driverCtx(rec, pol, ctx, used, signal, timeoutMs));
     } catch (e) {
-      if (e instanceof TemplateError || e instanceof SecretNotFoundError) {
-        return { kind: "fatal", error: mkErr("CONFIG", e.message, false) };
-      }
+      if (e instanceof TemplateError || e instanceof SecretNotFoundError) return { kind: "fatal", error: mkErr("CONFIG", e.message, false) };
       throw e;
     }
-
-    const timeoutMs = Math.max(1, Math.min(pol.submitTimeoutMs, deadlineAt - this.now()));
-    let res: HttpResult;
-    try {
-      res = await send(req, this.fetchImpl, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]));
-    } catch (err) {
-      if (signal.aborted) return { kind: "aborted" };
-      const kind = classifyFetchError(err);
-      const msg = redact(`${(err as Error).message}${(err as any)?.cause?.code ? ` (${(err as any).cause.code})` : ""}`, used);
-      if (kind === "config") return { kind: "fatal", error: mkErr("CONFIG", msg, false) };
-      if (kind === "pre-send") return { kind: "rejected", retry: true, error: mkErr("NETWORK", `Could not reach upstream: ${msg}`, false) };
-      return {
-        kind: "ambiguous",
-        error: mkErr("OUTCOME_UNKNOWN", `No definitive response from upstream (${msg}); the request may have been accepted. Not resent.`, "unknown"),
-      };
-    }
-
-    const debug = debugSnapshot(res, (s) => redact(s, used));
-    const s = res.status;
-    if (s >= 200 && s < 300) return { kind: "accepted", res, used };
-    const detail = `HTTP ${s}: ${debug.body.slice(0, 300)}`;
+    if (signal.aborted || r.kind === "aborted") return { kind: "aborted" };
+    if (r.kind === "accepted") return { kind: "accepted", reply: r.reply, used };
+    if (r.kind === "fatal") return r;
     // 错误目录只做注释（hint / nextAction），不改错误码与重试逻辑。注释在最终失败时、默认值算完之后才应用（见 runTask）
-    const match: MatchCtx = { scenario: rec.scenario, status: s, text: redact(res.text, used), json: res.json };
-    if (s === 429) {
-      return { kind: "rejected", retry: true, retryAfterMs: parseRetryAfter(res.headers, this.now()), debug, match, error: mkErr("RATE_LIMIT", detail, false, { httpStatus: s }) };
-    }
-    if (s === 401 || s === 403) return { kind: "rejected", retry: false, debug, match, error: mkErr("AUTH", detail, false, { httpStatus: s }) };
-    if (s >= 400 && s < 500) return { kind: "rejected", retry: false, debug, match, error: mkErr("UPSTREAM_REJECTED", detail, false, { httpStatus: s }) };
-    // 5xx / 3xx：上游是否已接单取决于策略
-    if (pol.idempotent || pol.rejectOn5xx) {
-      return { kind: "rejected", retry: true, debug, match, error: mkErr("UPSTREAM_ERROR", detail, pol.rejectOn5xx ? false : "unknown", { httpStatus: s }) };
-    }
+    const debug = r.reply ? debugSnapshot(r.reply, (x) => redact(x, used)) : undefined;
+    const match: MatchCtx | undefined = r.reply ? { scenario: rec.scenario, status: r.reply.status, text: redact(r.reply.text, used), json: r.reply.json } : undefined;
+    if (r.kind === "rejected") return { kind: "rejected", retry: r.retry, retryAfterMs: r.retryAfterMs, error: r.error, debug, match };
+    return { kind: "ambiguous", error: r.error, debug, match };
+  }
+
+  private driverOf(def: CapabilityDef): Driver {
+    const name = execOf(def).driver;
+    const d = this.drivers.get(name);
+    // 注册时已经校验过；快照里的 driver 在本次运行中没有注册时走这里（例如换了宿主）
+    if (!d) throw new TemplateError(`Execution driver "${name}" is not registered in this executor`);
+    return d;
+  }
+
+  private driverCtx(rec: TaskRecord, pol: ResolvedPolicy, template: TemplateContext, used: Set<string>, signal: AbortSignal, timeoutMs: number): DriverContext {
+    return { taskId: rec.id, scenario: rec.scenario, policy: pol, template, signal, timeoutMs, now: this.now, redact: (x) => redact(x, used) };
+  }
+
+  private pollTiming(def: CapabilityDef) {
+    const t = this.drivers.get(execOf(def).driver)?.pollTiming?.(execOf(def) as Record<string, unknown>) ?? {};
     return {
-      kind: "ambiguous",
-      debug,
-      match,
-      error: mkErr("OUTCOME_UNKNOWN", `Upstream returned ${detail}; it may have accepted the request. Not resent.`, "unknown", { httpStatus: s }),
+      intervalMs: t.intervalMs ?? DEFAULT_POLL_TIMING.intervalMs,
+      backoff: t.backoff ?? DEFAULT_POLL_TIMING.backoff,
+      maxIntervalMs: t.maxIntervalMs ?? DEFAULT_POLL_TIMING.maxIntervalMs,
     };
   }
 
-  private async onAccepted(rec: TaskRecord, def: CapabilityDef, res: HttpResult, used: Set<string>): Promise<void> {
-    const debug = debugSnapshot(res, (s) => redact(s, used));
+  private async onAccepted(rec: TaskRecord, def: CapabilityDef, reply: DriverReply, used: Set<string>): Promise<void> {
+    const debug = debugSnapshot(reply, (s) => redact(s, used));
     if (def.completion.mode === "sync") {
-      await this.completeWithBody(rec, def, res.json ?? res.text, debug, used);
+      await this.completeWithBody(rec, def, reply.json ?? reply.text, debug, used);
       return;
     }
-    const raw = extract(res.json, def.completion.remoteId!);
+    const raw = extract(reply.json, def.completion.remoteId!);
     if (raw === undefined || raw === null || raw === "") {
       await this.finish(rec.id, "unknown", {
         debug,
@@ -794,7 +776,7 @@ export class Executor extends EventEmitter {
       return;
     }
     const remoteId = String(raw);
-    const poll = { ...POLL_DEFAULTS, ...(execOf(def).poll ?? {}) };
+    const poll = this.pollTiming(def);
     const saved = await this.save(
       rec.id,
       { status: "running", submitting: false, remoteId, debug, nextPollAt: this.now() + poll.intervalMs },
@@ -827,7 +809,7 @@ export class Executor extends EventEmitter {
   }
 
   private pollDelay(def: CapabilityDef, pollCount: number): number {
-    const p = { ...POLL_DEFAULTS, ...(execOf(def).poll ?? {}) };
+    const p = this.pollTiming(def);
     const base = Math.min(p.maxIntervalMs, p.intervalMs * p.backoff ** pollCount);
     return Math.max(1, base * (0.9 + this.random() * 0.2));
   }
@@ -855,42 +837,33 @@ export class Executor extends EventEmitter {
     }
 
     const { ctx, used } = this.makeCtx({ input: rec.input, taskId: rec.id, remoteId: rec.remoteId }, def);
-    let req;
+    const driver = this.driverOf(def);
+    if (!driver.poll) {
+      await this.finish(id, "failed", { error: mkErr("CONFIG", `Execution driver "${driver.name}" cannot poll`, true) }, ["running"]);
+      return;
+    }
+    let pr: PollResult;
     try {
-      req = await buildRequest(execOf(def).poll!, ctx);
+      pr = await driver.poll(execOf(def) as Record<string, unknown>, this.driverCtx(rec, pol, ctx, used, signal, pol.pollTimeoutMs));
     } catch (e) {
       await this.finish(id, "failed", { error: mkErr("CONFIG", (e as Error).message, true) }, ["running"]);
       return;
     }
+    if (signal.aborted || pr.kind === "aborted") return;
 
-    let res: HttpResult;
-    try {
-      res = await send(req, this.fetchImpl, AbortSignal.any([signal, AbortSignal.timeout(pol.pollTimeoutMs)]));
-    } catch (err) {
-      if (signal.aborted) return;
-      await this.pollFailure(rec, pol, mkErr("NETWORK", `Poll request failed: ${redact((err as Error).message, used)}`, true));
+    const ann = (e: TaskError, reply?: DriverReply) =>
+      reply ? annotate(e, def.errors, { scenario: rec.scenario, status: reply.status, text: redact(reply.text, used), json: reply.json }) : e;
+    if (pr.kind === "transient") {
+      await this.pollFailure(rec, pol, ann(pr.error, pr.reply), pr.retryAfterMs, pr.reply ? debugSnapshot(pr.reply, (x) => redact(x, used)) : undefined);
       return;
     }
-    if (signal.aborted) return;
-
-    const debug = debugSnapshot(res, (s) => redact(s, used));
+    if (pr.kind === "fatal") {
+      await this.finish(id, "failed", { ...(pr.reply ? { debug: debugSnapshot(pr.reply, (x) => redact(x, used)) } : {}), error: ann(pr.error, pr.reply) }, ["running"]);
+      return;
+    }
+    const res = pr.reply;
     const s = res.status;
-    const ann = (e: TaskError) => annotate(e, def.errors, { scenario: rec.scenario, status: s, text: redact(res.text, used), json: res.json });
-    if (s === 429 || s >= 500) {
-      await this.pollFailure(
-        rec, pol,
-        ann(mkErr(s === 429 ? "RATE_LIMIT" : "UPSTREAM_ERROR", `Poll got HTTP ${s}`, true, { httpStatus: s })),
-        parseRetryAfter(res.headers, this.now()), debug,
-      );
-      return;
-    }
-    if (s < 200 || s >= 300) {
-      await this.finish(id, "failed", {
-        debug,
-        error: ann(mkErr(s === 401 || s === 403 ? "AUTH" : "UPSTREAM_REJECTED", `Poll got HTTP ${s}: ${debug.body.slice(0, 300)}`, true, { httpStatus: s })),
-      }, ["running"]);
-      return;
-    }
+    const debug = debugSnapshot(res, (x) => redact(x, used));
     if (res.json === undefined) {
       await this.pollFailure(rec, pol, mkErr("RESULT_INVALID", "Poll response is not JSON", true), undefined, debug);
       return;
@@ -1011,14 +984,13 @@ export class Executor extends EventEmitter {
   /** 尽力而为的远端取消；返回远端是否确认接受 */
   private async sendRemoteCancel(rec: TaskRecord): Promise<boolean> {
     const def = rec.capabilitySnapshot;
-    const cancelDef = execOf(def).cancel;
-    if (!cancelDef || !rec.remoteId) return false;
+    const exec = execOf(def) as Record<string, unknown>;
+    const driver = this.drivers.get(execOf(def).driver);
+    if (!driver?.cancel || !driver.supportsCancel(exec) || !rec.remoteId) return false;
     try {
       const pol = resolvePolicy(def);
-      const { ctx } = this.makeCtx({ input: rec.input, taskId: rec.id, remoteId: rec.remoteId }, def);
-      const req = await buildRequest(cancelDef, ctx);
-      const res = await send(req, this.fetchImpl, AbortSignal.timeout(pol.cancelTimeoutMs));
-      return res.status >= 200 && res.status < 300;
+      const { ctx, used } = this.makeCtx({ input: rec.input, taskId: rec.id, remoteId: rec.remoteId }, def);
+      return await driver.cancel(exec, this.driverCtx(rec, pol, ctx, used, new AbortController().signal, pol.cancelTimeoutMs));
     } catch (e) {
       this.log({ level: "warn", msg: "remote cancel failed", taskId: rec.id, error: String(e) });
       return false;

@@ -1,7 +1,7 @@
-import { Ajv } from "ajv";
 import { closest } from "./scenario.js";
 import type { CapabilityDef } from "./types.js";
 import { clone, isPlainObject } from "./util.js";
+import { onValidatorEngineChange, validatorEngine, type Validator } from "./validation.js";
 
 /** 元 Schema 的地址：能力定义的 `$schema` 字段指向它，编辑器据此补全与校验 */
 export const CAPABILITY_SCHEMA_URL = "https://raw.githubusercontent.com/maoxinxin-xd/async-exec/main/schema/capability.schema.json";
@@ -59,10 +59,12 @@ export const capabilityMetaSchema = {
     secrets: { type: "object", propertyNames: { pattern: "^[A-Za-z_][A-Za-z0-9_]*$" }, additionalProperties: { $ref: "#/definitions/secretDecl" } },
     execution: {
       type: "object",
-      required: ["submit"],
-      additionalProperties: false,
-      description: "How the capability is executed. driver defaults to \"http\" (the only built-in driver).",
-      properties: { driver: { enum: ["http"] }, submit: { $ref: "#/definitions/httpRequest" }, poll: { $ref: "#/definitions/poll" }, cancel: { $ref: "#/definitions/httpRequest" } },
+      description: "How the capability is executed. driver defaults to \"http\". Official drivers: http, cindy-media. Third-party drivers must be named x-… and validate their own fields.",
+      properties: { driver: { anyOf: [{ enum: ["http", "cindy-media"] }, { type: "string", pattern: "^x-[a-z0-9][a-z0-9-]{0,61}$" }] } },
+      allOf: [
+        { if: { anyOf: [{ not: { required: ["driver"] } }, { required: ["driver"], properties: { driver: { const: "http" } } }] }, then: { $ref: "#/definitions/httpExecution" } },
+        { if: { required: ["driver"], properties: { driver: { const: "cindy-media" } } }, then: { $ref: "#/definitions/cindyMediaExecution" } },
+      ],
     },
     http: {
       type: "object",
@@ -76,6 +78,27 @@ export const capabilityMetaSchema = {
     policy: { $ref: "#/definitions/policy" },
   },
   definitions: {
+    httpExecution: {
+      type: "object",
+      required: ["submit"],
+      additionalProperties: false,
+      properties: { driver: { const: "http" }, submit: { $ref: "#/definitions/httpRequest" }, poll: { $ref: "#/definitions/poll" }, cancel: { $ref: "#/definitions/httpRequest" } },
+    },
+    cindyMediaExecution: {
+      type: "object",
+      required: ["driver", "submit"],
+      additionalProperties: false,
+      description: "Cindy plugin host media_request. Synchronous operations only for now.",
+      properties: {
+        driver: { const: "cindy-media" },
+        submit: {
+          type: "object",
+          required: ["operation", "model"],
+          additionalProperties: false,
+          properties: { operation: { enum: ["image.generate", "audio.speech"] }, model: str, body: { type: ["object", "string"] } },
+        },
+      },
+    },
     httpRequest: { type: "object", required: ["method", "url"], additionalProperties: false, properties: httpRequestProps },
     poll: {
       type: "object",
@@ -182,13 +205,10 @@ export const capabilityMetaSchema = {
   },
 } as const;
 
-let validator: ReturnType<Ajv["compile"]> | undefined;
-function compileMeta() {
-  if (!validator) {
-    const ajv = new Ajv({ allErrors: true, verbose: true, strictSchema: true, strictTypes: false, strictRequired: false });
-    validator = ajv.compile(capabilityMetaSchema as unknown as object);
-  }
-  return validator;
+let validator: Validator | undefined;
+onValidatorEngineChange(() => (validator = undefined));
+function compileMeta(): Validator {
+  return (validator ??= validatorEngine().compile(capabilityMetaSchema as unknown as object, "meta"));
 }
 
 /** 用元 Schema 校验定义的结构。返回问题列表（空 = 通过）。`hooks` 不属于可移植定义，校验前剔除。 */
@@ -202,6 +222,7 @@ export function validateMeta(def: CapabilityDef): string[] {
   for (const e of v.errors ?? []) {
     // anyOf 的各分支错误只是噪音：留下 anyOf 本身
     if (e.schemaPath.includes("/anyOf/") && !e.schemaPath.endsWith("/anyOf")) continue;
+    if (e.keyword === "if") continue;
     const where = e.instancePath ? e.instancePath.slice(1).replace(/\//g, ".") : "(root)";
     let msg: string;
     if (e.keyword === "additionalProperties") {
