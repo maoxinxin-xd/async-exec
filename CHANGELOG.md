@@ -2,6 +2,18 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/)，版本号遵循 [SemVer](https://semver.org/)（0.x 阶段次版本号可能包含不兼容变更）。
 
+## 未发布 / Unreleased
+
+### 新增 / Added
+
+- 命令行工具 `async-exec`（随包发布）：`new` 新建能力（模板本身能通过校验）、`validate` 校验（元 Schema、拼写、模板、场景、规则、错误目录、示例、证据路径）、`dry-run` 预演将要发出的请求（不发送，密钥显示为占位符）、`describe` 输出说明卡、`build [--check]` 生成 / 检查 `CAPABILITY.md` 与规范化 JSON、`skill install` 安装 Agent skill。
+- Agent skill `async-exec-capability`（随包发布，位于 `skills/`）：维护能力定义的工作流、字段参考、场景判断、证据与安全验证、检查清单和两个可直接通过校验的示例。
+- 仓库根目录 `AGENTS.md`（以及引用它的 `CLAUDE.md`）。
+
+### 改进 / Changed
+
+- 注册时如果必填字段拼错（如 `completoin`），“did you mean” 提示会排在报错最前面，而不是只报 `completion.mode` 不对。
+
 ## 0.1.0 — 首个公开版本 / First public release
 
 包名 / Package: `@miragari/async-exec`

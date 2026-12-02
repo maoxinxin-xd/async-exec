@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, it } from "node:test";
-import { CapabilityError, Executor, capabilityMetaSchema, checkEvidence, exportCapability, loadCapability, loadCapabilityDir, parseCapability, registerDir, registerFile, renderCapabilityMarkdown, validateMeta, type CapabilityDef } from "../src/index.js";
+import { CapabilityError, Executor, MemoryStore, capabilityMetaSchema, checkEvidence, exportCapability, loadCapability, loadCapabilityDir, parseCapability, registerDir, registerFile, renderCapabilityMarkdown, validateMeta, type CapabilityDef } from "../src/index.js";
 import { renderMetaSchemaJson } from "../src/internal.js";
 import { SqliteStore } from "../src/sqlite.js";
 
@@ -40,6 +40,14 @@ describe("元 Schema：结构校验（拼写错误、类型、必填）", () => 
     const d = base({ scenarios: { s: { "x-note": 1, input: { required: [], properties: { a: { type: "string" } } } } }, rules: [{ text: "一条规则", "x-ticket": "T-1" }], errors: [{ match: { status: 400 }, hint: "h", "x-k": 1 }] });
     assert.deepEqual(validateMeta(d), []);
   });
+  it("必填键拼错时，拼写提示排在最前面（而不是只报“completion.mode 不对”）", () => {
+    const def = { id: "typo", input: { type: "object", properties: {} }, completoin: { mode: "sync" }, http: { submit: { method: "POST", url: "https://x.example" } } } as any;
+    assert.throws(
+      () => new Executor({ store: new MemoryStore() }).register(def),
+      (e: CapabilityError) => /unknown key "completoin" — did you mean "completion"/.test(e.problems[0]!) && e.problems.some((m) => /completion\.mode/.test(m)),
+    );
+  });
+
   it("顶层拼写错误给出 did you mean 与已知键清单", () => {
     const msg = errOf(() => reg(base({ scenario: {} })));
     assert.match(msg, /\(root\): unknown key "scenario" — did you mean "scenarios"\?/);

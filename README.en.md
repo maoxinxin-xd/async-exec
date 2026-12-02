@@ -219,6 +219,28 @@ const card = executor.describe("image.generate");
 
 On failure, `error.nextAction` and `error.hint` tell an agent whether to fix the input, wait, retry or ask a human; `unknown` tells it plainly not to resubmit.
 
+## CLI and agent skill
+
+The package ships an `async-exec` CLI for maintaining capability definitions (none of the commands touch the network or real secrets):
+
+```bash
+npx async-exec new image.my-model            # scaffold a capability (the template passes validation; add --mode poll for job APIs)
+npx async-exec validate                      # validate everything under ./capabilities: typos, templates, scenarios, examples, evidence…
+npx async-exec dry-run capabilities/image.my-model --input '{"prompt":"cat"}'   # show the exact request, without sending it
+npx async-exec describe capabilities/image.my-model   # the capability card an agent sees
+npx async-exec build --check                 # are generated files (CAPABILITY.md…) up to date? good for CI
+```
+
+It also ships an agent skill that teaches an agent how to add and maintain capabilities: what every field means, when to split
+scenarios, how to verify an upstream without spending money or leaking secrets, and what to check before committing (written in Chinese).
+Install it into a project (Claude Code discovers `.claude/skills` automatically; use `--to` for other agents):
+
+```bash
+npx async-exec skill install                 # → .claude/skills/async-exec-capability/
+```
+
+See [skills/async-exec-capability](https://github.com/maoxinxin-xd/async-exec/tree/main/skills/async-exec-capability).
+
 ## API overview
 
 | Method | Description |
@@ -277,10 +299,12 @@ npm test                 # unit and integration tests (local mock upstream)
 npm run test:pg          # PgStore tests on a throwaway PostgreSQL (requires PostgreSQL installed locally)
 npm run check:portable   # the portable core must not pull in Node-only modules
 npm run test:apps        # build and test the apps in this repo (Cindy plugin)
+npm run cli -- validate  # run the CLI inside this repo
 npm run build
 ```
 
-Layout: `src/` the SDK · `capabilities/` capability definitions and verification records · `apps/cindy-plugin/` Cindy plugin (not published) · `docs/` docs · `schema/` meta-schema.
+Layout: `src/` the SDK · `capabilities/` capability definitions and verification records · `skills/` agent skill · `apps/cindy-plugin/` Cindy plugin (not published) · `docs/` docs · `schema/` meta-schema.
+Agents working in this repository should read [AGENTS.md](https://github.com/maoxinxin-xd/async-exec/blob/main/AGENTS.md) first.
 
 ## License
 

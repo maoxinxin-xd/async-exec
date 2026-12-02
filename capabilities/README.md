@@ -37,7 +37,9 @@ registerDir(ex, "capabilities");             // 加载并注册每个目录里�
 
 ## 新增一个能力
 
-1. 新建 `capabilities/<id>/`，写 `capability.json`（或 `capability.ts` 再 `npm run capabilities:build`）。在 JSON 里加 `"$schema": "…/schema/capability.schema.json"`，编辑器即可补全和校验。
+完整流程和每个字段的说明见 skill：[skills/async-exec-capability](../skills/async-exec-capability/SKILL.md)。要点：
+
+1. `npm run cli -- new <id> --ts` 新建目录，把 `capability.ts` 里的导入改成 `../../src/core.js`；写完用 `npm run cli -- validate capabilities/<id>` 和 `npm run cli -- dry-run capabilities/<id>` 检查，最后 `npm run capabilities:build`。
 2. 每个场景写一个 `example`：注册时会按该场景完整校验，示例写错直接拒绝注册。
 3. 用真实调用验证（脚本写在 `scripts/`），把脱敏后的响应存到 `fixtures/`，作为 `rules` / `verified` 的证据。
 4. 把踩到的坑写成 `rules`（带 `enforcedBy`、`verified`、`evidence`），把上游的错误写进 `errors`（`hint`、`nextAction`）。

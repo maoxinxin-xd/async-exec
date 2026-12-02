@@ -188,6 +188,7 @@ flowchart TB
 
 | 图中模块 | 源码 |
 |---|---|
+| 命令行 | `src/cli.ts`（`async-exec`：new / validate / dry-run / describe / build / skill），入口 `src/bin.ts`；说明见 [skill](../skills/async-exec-capability/SKILL.md) |
 | Node 入口 | `src/index.ts`（= `src/core.ts` + 文件加载、预编译生成）；存储 `src/sqlite.ts`（`/sqlite`）、`src/pg.ts`（`/pg`）；测试工具 `src/testing.ts`（`/testing`）。仓库内部用的实现细节在 `src/internal.ts`（不发布） |
 | 可移植入口 | `src/core.ts`；检查脚本 `scripts/check-portable.ts` |
 | 插件构建 | `apps/cindy-plugin/scripts/build.ts`（清单定义 `apps/cindy-plugin/src/manifest.ts`） |

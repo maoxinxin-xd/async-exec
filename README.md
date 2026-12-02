@@ -213,6 +213,27 @@ const card = executor.describe("image.generate");
 
 失败时 `error.nextAction` 和 `error.hint` 让 Agent 知道是改参数、等待、重试还是去问人；`unknown` 明确告诉它“不要重新提交”。
 
+## 命令行与 Agent skill
+
+包里自带命令行工具 `async-exec`，维护能力定义时用（都不发网络请求、不读取真实密钥）：
+
+```bash
+npx async-exec new image.my-model            # 新建能力目录（模板本身就能通过校验；异步接口加 --mode poll）
+npx async-exec validate                      # 校验 ./capabilities 下所有能力：拼写、模板、场景、示例、证据路径…
+npx async-exec dry-run capabilities/image.my-model --input '{"prompt":"猫"}'   # 看实际会发出的请求，不发送
+npx async-exec describe capabilities/image.my-model   # Agent 看到的说明卡
+npx async-exec build --check                 # 生成物（CAPABILITY.md 等）是否过期，适合放进 CI
+```
+
+还带了一个给 Agent 用的 skill，教它怎么新增和维护能力：每个字段的含义、什么时候拆场景、怎么在不花钱不泄密的前提下验证上游、提交前检查什么。
+装到项目里（Claude Code 会自动发现 `.claude/skills`；其他 Agent 用 `--to` 指定目录）：
+
+```bash
+npx async-exec skill install                 # → .claude/skills/async-exec-capability/
+```
+
+内容见 [skills/async-exec-capability](https://github.com/maoxinxin-xd/async-exec/tree/main/skills/async-exec-capability)。
+
 ## API 速览
 
 | 方法 | 说明 |
@@ -268,10 +289,12 @@ npm test                 # 单元与集成测试（本地 mock 上游）
 npm run test:pg          # 在临时 PostgreSQL 上测 PgStore（需要本机装有 PostgreSQL）
 npm run check:portable   # 可移植核心不得引入 Node 专属模块
 npm run test:apps        # 仓库内应用（Cindy 插件）的构建与测试
+npm run cli -- validate  # 在仓库里运行命令行工具
 npm run build
 ```
 
-仓库结构：`src/` SDK 本体 · `capabilities/` 能力定义与验证记录 · `apps/cindy-plugin/` Cindy 插件（不发布）· `docs/` 文档 · `schema/` 元 Schema。
+仓库结构：`src/` SDK 本体 · `capabilities/` 能力定义与验证记录 · `skills/` Agent skill · `apps/cindy-plugin/` Cindy 插件（不发布）· `docs/` 文档 · `schema/` 元 Schema。
+在本仓库工作的 Agent 先看 [AGENTS.md](https://github.com/maoxinxin-xd/async-exec/blob/main/AGENTS.md)。
 
 ## 许可证
 

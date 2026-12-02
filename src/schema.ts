@@ -225,7 +225,12 @@ export function validateCapability(def: CapabilityDef, opts: { drivers?: DriverR
   if (pol.idempotencyKeyHeader && !pol.idempotent) {
     p.push("policy.idempotencyKeyHeader only makes sense with policy.idempotent: true");
   }
-  if (p.length) throw new CapabilityError(`Invalid capability "${(def as any)?.id}"`, p);
+  if (p.length) {
+    // 拼写错误往往是根因（例如把 completion 写成 completoin，手写检查只会说 completion.mode 不对）：
+    // 把元 Schema 发现的未知键提示放在最前面一起报
+    const typos = validateMeta(def).filter((m) => m.includes("unknown key"));
+    throw new CapabilityError(`Invalid capability "${(def as any)?.id}"`, [...typos, ...p]);
+  }
 
   // 友好的手写检查都通过之后，再用元 Schema 兜底：未知键（拼写错误）、类型不对等
   const metaProblems = validateMeta(def);

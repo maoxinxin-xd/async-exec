@@ -31,7 +31,7 @@ const matchText = (m: ErrorMatch): string =>
  */
 export function renderCapabilityMarkdown(def: CapabilityDef): string {
   const L: string[] = [];
-  L.push("<!-- 由 async-exec 从 capability.json 生成（npm run capabilities:build），请勿手改 -->", "");
+  L.push("<!-- 由 async-exec build 从能力定义生成，请勿手改；改定义后重新运行 async-exec build -->", "");
   L.push(`# ${def.id}`, "");
   L.push(`版本 \`${def.version ?? "1"}\`${def.status ? ` · 状态 \`${def.status}\`` : ""}${def.tags?.length ? ` · 标签 ${def.tags.map((t) => `\`${t}\``).join(" ")}` : ""}`, "");
   if (def.description) L.push(def.description, "");

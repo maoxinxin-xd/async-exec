@@ -1,4 +1,4 @@
-<!-- 由 async-exec 从 capability.json 生成（npm run capabilities:build），请勿手改 -->
+<!-- 由 async-exec build 从能力定义生成，请勿手改；改定义后重新运行 async-exec build -->
 
 # image.seedream-5-pro.cindy-media
 
