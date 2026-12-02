@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { createExecutor, SqliteStore, type Executor } from "../src/index.js";
+import { route } from "./route.js";
 import { GATEWAY_URL, SEEDREAM_5_5_MODEL, seedream55 } from "../capabilities/seedream-5-5.js";
 
 const KEY = "fake-key-for-tests-0001";
@@ -34,7 +35,8 @@ afterEach(() => {
 
 /** 提交并等待终态 */
 async function run(ex: Executor, params: unknown) {
-  const { taskId } = await ex.submit("image.seedream-5-5", params);
+  const [address, p] = route("image.seedream-5-5", params);
+  const { taskId } = await ex.submit(address, p);
   return (await ex.wait(taskId, { timeoutMs: 3000 }))!;
 }
 async function rejected(params: unknown, re: RegExp) {
@@ -70,7 +72,6 @@ describe("seedream-5-5：注册与请求拼装", () => {
     assert.deepEqual(sent[0]!.body, {
       model: SEEDREAM_5_5_MODEL,
       prompt: "一只橘猫",
-      layer_decomposition: false,
       response_format: "url",
       watermark: false,
     });
@@ -82,7 +83,7 @@ describe("seedream-5-5：注册与请求拼装", () => {
     await accepted({ prompt: "x", size: "2880x1440", output_format: "png", background: "transparent", watermark: true, response_format: "b64_json", safety_identifier: "u_8f14e45f", optimize_prompt_options: { mode: "standard" } });
     assert.deepEqual(sent[0]!.body, {
       model: SEEDREAM_5_5_MODEL, prompt: "x", size: "2880x1440", output_format: "png", background: "transparent", watermark: true,
-      response_format: "b64_json", safety_identifier: "u_8f14e45f", optimize_prompt_options: { mode: "standard" }, layer_decomposition: false,
+      response_format: "b64_json", safety_identifier: "u_8f14e45f", optimize_prompt_options: { mode: "standard" },
     });
   });
 

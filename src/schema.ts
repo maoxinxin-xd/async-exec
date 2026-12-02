@@ -2,6 +2,7 @@ import { Ajv, type ValidateFunction } from "ajv";
 import addFormatsModule from "ajv-formats";
 import { createHash } from "node:crypto";
 import { analyzeCapability, type CapabilityReport } from "./analyze.js";
+import { SCENARIO_NAME, explainUnknownField, project, scenarioNames } from "./scenario.js";
 import { CapabilityError } from "./errors.js";
 import type { CapabilityDef, ConfigDecl, ConfigValue, JsonSchema, Policy } from "./types.js";
 import { introducesProps, isPlainObject } from "./util.js";
@@ -103,16 +104,65 @@ export interface Compiled {
 
 const cache = new Map<string, Compiled>();
 
-export function compile(def: CapabilityDef): Compiled {
-  const key = hashDef(def);
+/** 编译某场景（无场景的能力传 undefined）的入参校验器与输出校验器，按定义内容缓存 */
+export function compile(def: CapabilityDef, scenario?: string): Compiled {
+  const key = `${hashDef(def)}#${scenario ?? ""}`;
   const hit = cache.get(key);
   if (hit) return hit;
   const compiled: Compiled = {
-    validateInput: inputAjv.compile(strictify(def.input)),
+    validateInput: inputAjv.compile(strictify(project(def, scenario).schema)),
     validateOutput: def.output ? outputAjv.compile(def.output) : undefined,
   };
+  if (cache.size > 500) cache.clear();
   cache.set(key, compiled);
   return compiled;
+}
+
+/** 本场景（strictify 之后）对调用方可见的字段名 */
+export function visibleFields(def: CapabilityDef, scenario?: string): string[] {
+  const props = project(def, scenario).schema.properties;
+  return isPlainObject(props) ? Object.keys(props) : [];
+}
+
+export interface InputIssue {
+  path: string; // 如 "/size"，根为 ""
+  message: string;
+  keyword?: string;
+  allowed?: unknown[];
+}
+
+/**
+ * 把 Ajv 错误翻译成给人和 agent 读的问题列表：
+ *  - 枚举列出合法值；缺必填说清哪个字段；
+ *  - 根部未知字段说明它在哪些场景可用 / 由哪个场景自动设置 / “你是不是想写 …”。
+ */
+export function explainInputErrors(errors: ValidateFunction["errors"], def: CapabilityDef, scenario?: string): InputIssue[] {
+  const own = visibleFields(def, scenario);
+  const out: InputIssue[] = [];
+  const seen = new Set<string>();
+  for (const e of errors ?? []) {
+    let issue: InputIssue;
+    const path = e.instancePath;
+    const where = path || "(root)";
+    if (e.keyword === "additionalProperties") {
+      const f = String((e.params as any).additionalProperty);
+      issue = { path: `${path}/${f}`, keyword: e.keyword, message: path ? `${where} has unknown field "${f}"` : explainUnknownField(def, scenario, f, own) };
+    } else if (e.keyword === "required") {
+      const f = String((e.params as any).missingProperty);
+      issue = { path: `${path}/${f}`, keyword: e.keyword, message: `missing required field "${f}"${path ? ` in ${where}` : ""}` };
+    } else if (e.keyword === "enum") {
+      const allowed = (e.params as any).allowedValues as unknown[];
+      issue = { path, keyword: e.keyword, allowed, message: `${where} must be one of: ${allowed.map((v) => JSON.stringify(v)).join(", ")}` };
+    } else {
+      issue = { path, keyword: e.keyword, message: `${where} ${e.message ?? "is invalid"}` };
+    }
+    const key = `${issue.path}|${issue.message}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(issue);
+    }
+  }
+  return out;
 }
 
 export function formatAjvErrors(errors: ValidateFunction["errors"]): string {
@@ -158,6 +208,9 @@ export function validateCapability(def: CapabilityDef): CapabilityReport {
   }
   if (def.http?.cancel) checkReq("http.cancel", def.http.cancel);
 
+  checkScenarios(def, p);
+  checkHooks(def, p);
+
   if (def.config !== undefined) {
     if (!isPlainObject(def.config)) p.push("config must be an object of declarations");
     else for (const [name, decl] of Object.entries(def.config)) checkConfigDecl(name, decl, p);
@@ -178,15 +231,22 @@ export function validateCapability(def: CapabilityDef): CapabilityReport {
   }
   if (p.length) throw new CapabilityError(`Invalid capability "${(def as any)?.id}"`, p);
 
-  try {
-    compile(def);
-  } catch (e) {
-    throw new CapabilityError(`Invalid JSON Schema in capability "${def.id}"`, [(e as Error).message]);
+  const schemaProblems: string[] = [];
+  for (const sc of scenarioNames(def)) {
+    try {
+      compile(def, sc);
+    } catch (e) {
+      schemaProblems.push(`${sc ? `scenario "${sc}": ` : ""}${(e as Error).message}`);
+    }
   }
+  if (schemaProblems.length) throw new CapabilityError(`Invalid JSON Schema in capability "${def.id}"`, schemaProblems);
 
   // 静态检查：模板语法、引用是否存在于入参 Schema、intentMap 自洽、提取路径合法
   const { errors, report } = analyzeCapability(def);
   if (errors.length) throw new CapabilityError(`Invalid capability "${def.id}"`, errors);
+  report.scenarios = def.scenarios ? Object.keys(def.scenarios) : [];
+  report.portable = !def.hooks?.validate;
+  if (def.hooks?.validate) report.warnings.push(`uses a code hook (non-portable; not visible to agents or other-language implementations): ${def.hooks.validate.description}`);
   return report;
 }
 
@@ -252,4 +312,84 @@ export function coerceConfig(decl: ConfigDecl, raw: unknown): { ok: true; value:
     return { ok: false, error: `${JSON.stringify(value)} is not one of ${JSON.stringify(decl.enum)}` };
   }
   return { ok: true, value };
+}
+
+// ───────────── 场景 / 钩子 的结构校验 ─────────────
+
+function checkScenarios(def: CapabilityDef, p: string[]): void {
+  if (def.scenarios === undefined) return;
+  const sc = def.scenarios;
+  if (!isPlainObject(sc) || Object.keys(sc).length === 0) return void p.push("scenarios must be a non-empty object");
+  const sharedProps = isPlainObject(def.input?.properties) ? (def.input.properties as Record<string, unknown>) : {};
+
+  for (const [name, raw] of Object.entries(sc)) {
+    const at = `scenarios.${name}`;
+    if (!SCENARIO_NAME.test(name)) p.push(`${at}: name must match ${SCENARIO_NAME}`);
+    if (!isPlainObject(raw)) {
+      p.push(`${at} must be an object`);
+      continue;
+    }
+    const s = raw as import("./types.js").ScenarioDef;
+    for (const k of Object.keys(s)) if (!["summary", "when", "input", "omit", "fixed", "checks", "example"].includes(k)) p.push(`${at}: unknown key "${k}"`);
+    for (const k of ["summary", "when"] as const) if (s[k] !== undefined && typeof s[k] !== "string") p.push(`${at}.${k} must be a string`);
+
+    if (s.input !== undefined) {
+      if (!isPlainObject(s.input)) p.push(`${at}.input must be an object`);
+      else {
+        for (const k of Object.keys(s.input)) if (!["required", "properties"].includes(k)) p.push(`${at}.input: unknown key "${k}" (only "required" and "properties" are allowed; use "omit"/"fixed" for the rest)`);
+        if (s.input.properties !== undefined) {
+          if (!isPlainObject(s.input.properties)) p.push(`${at}.input.properties must be an object`);
+          else for (const [k, v] of Object.entries(s.input.properties)) if (!isPlainObject(v)) p.push(`${at}.input.properties.${k} must be a JSON Schema object`);
+        }
+        if (s.input.required !== undefined && (!Array.isArray(s.input.required) || !s.input.required.every((x) => typeof x === "string"))) p.push(`${at}.input.required must be an array of strings`);
+      }
+    }
+    if (s.omit !== undefined) {
+      if (!Array.isArray(s.omit) || !s.omit.every((x) => typeof x === "string")) p.push(`${at}.omit must be an array of strings`);
+      else for (const k of s.omit) if (!(k in sharedProps)) p.push(`${at}.omit: "${k}" is not a shared input property`);
+    }
+    if (s.fixed !== undefined && !isPlainObject(s.fixed)) p.push(`${at}.fixed must be an object`);
+    if (s.example !== undefined && !isPlainObject(s.example)) p.push(`${at}.example must be an object`);
+    if (s.checks !== undefined && !Array.isArray(s.checks)) p.push(`${at}.checks must be an array`);
+
+    // 合并后的字段表，用于交叉校验
+    let props: Record<string, unknown>;
+    try {
+      const pr = project(def, name);
+      props = isPlainObject(pr.schema.properties) ? (pr.schema.properties as Record<string, unknown>) : {};
+      for (const k of Object.keys(pr.fixed)) {
+        if (k in props) p.push(`${at}.fixed: "${k}" is also a visible input field; a fixed field cannot be passed by the caller (remove it from the input or from fixed)`);
+      }
+      for (const k of (Array.isArray(pr.schema.required) ? pr.schema.required : []) as string[]) {
+        if (!(k in props)) p.push(`${at}.input.required: "${k}" is not a field of this scenario`);
+      }
+      for (const [i, c] of pr.checks.entries()) {
+        const cat = `${at}.checks[${i}]`;
+        if (!isPlainObject(c) || c.kind !== "pixelArea") {
+          p.push(`${cat}: unknown check kind ${JSON.stringify((c as any)?.kind)} (supported: "pixelArea")`);
+          continue;
+        }
+        if (typeof c.field !== "string" || !(c.field in props)) p.push(`${cat}.field: "${String(c.field)}" is not a field of this scenario`);
+        for (const k of ["min", "max"] as const) if (c[k] !== undefined && !(typeof c[k] === "number" && c[k]! >= 0)) p.push(`${cat}.${k} must be a non-negative number`);
+        if (c.min !== undefined && c.max !== undefined && c.min > c.max) p.push(`${cat}: min is greater than max`);
+        if (c.ratio !== undefined && !(Array.isArray(c.ratio) && c.ratio.length === 2 && c.ratio[0] > 0 && c.ratio[0] <= c.ratio[1])) p.push(`${cat}.ratio must be [min, max] with 0 < min <= max`);
+        if (c.min === undefined && c.max === undefined && c.ratio === undefined) p.push(`${cat}: pixelArea needs at least one of min, max, ratio`);
+      }
+    } catch (e) {
+      p.push(`${at}: ${(e as Error).message}`);
+    }
+  }
+}
+
+function checkHooks(def: CapabilityDef, p: string[]): void {
+  const h = def.hooks;
+  if (h === undefined) return;
+  if (!isPlainObject(h)) return void p.push("hooks must be an object");
+  for (const k of Object.keys(h)) if (k !== "validate") p.push(`hooks: unknown key "${k}"`);
+  const v = h.validate;
+  if (v === undefined) return;
+  if (!isPlainObject(v) || typeof (v as any).run !== "function") return void p.push("hooks.validate must be { description, run(input, ctx) }");
+  if (typeof v.description !== "string" || v.description.trim().length < 10) {
+    p.push("hooks.validate.description is required (≥10 characters): a code hook is invisible to agents, so say in plain words what it checks");
+  }
 }

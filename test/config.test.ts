@@ -221,7 +221,7 @@ describe("config：seedream-5-5 的 BASE_URL", () => {
   const withSeedream = async (opts: Partial<ExecutorOptions>) => {
     const ex = await createExecutor({ store: new SqliteStore(":memory:"), fetch: fakeFetch, secrets: () => "fake-key-for-tests-0001", ...opts }, [seedream55]);
     live.push(ex);
-    const { taskId } = await ex.submit("image.seedream-5-5", { prompt: "x" });
+    const { taskId } = await ex.submit("image.seedream-5-5#generate", { prompt: "x" });
     return (await ex.wait(taskId, { timeoutMs: 3000 }))!;
   };
   it("缺省指向 Cindy 网关", async () => {

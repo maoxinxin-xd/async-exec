@@ -112,6 +112,11 @@ createExecutor({
 入参 Schema 若使用 `allOf / anyOf / oneOf / $ref / if-then-else / patternProperties`，或对象是开放的（`additionalProperties: true/schema`），
 静态检查**无法判断就放行**，不会误报。
 
+### 有场景的能力
+
+模板引用按**每个场景**分别检查，详见 [SCENARIOS.md](SCENARIOS.md#静态检查注册时)：只在部分场景存在的字段，引用时必须写 `?`，否则注册即报错；
+场景 `fixed` 的字段对模板视为“必有”（仅限拥有它的场景）。
+
 ### 注册报告
 
 ```ts
@@ -120,6 +125,8 @@ report.warnings   // string[]
 report.inputRefs  // ["input.opts.a", "input.prompt"]   去重排序
 report.secrets    // ["A_KEY", "B_KEY"]                 注册方可据此检查 SecretProvider 是否齐全
 report.config     // ["BASE_URL"]                       引用的部署配置名
+report.scenarios  // ["generate","layers","rgba"]        场景名（无场景为 []）
+report.portable   // false = 依赖不可移植的代码钩子
 ```
 
 ## 提取路径（`completion.*`）

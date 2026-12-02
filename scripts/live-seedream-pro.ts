@@ -70,9 +70,9 @@ const want = new Set(process.argv.slice(2).map((s) => s.toUpperCase()));
 const on = (k: string) => want.size === 0 || want.has(k);
 const ex = await createExecutor({ store: new SqliteStore(":memory:"), secrets: envSecrets(), config: envConfig("SEEDREAM_") }, [seedream5Pro]);
 
-async function go(label: string, params: unknown, fixture?: string): Promise<Task> {
+async function go(label: string, scenario: "generate" | "layers" | "rgba", params: unknown, fixture?: string): Promise<Task> {
   const t0 = Date.now();
-  const { taskId } = await ex.submit("image.seedream-5-pro", params);
+  const { taskId } = await ex.submit(`image.seedream-5-pro#${scenario}`, params);
   console.log(`\n⇢ ${label}\n   submit() → taskId=${taskId} (${Date.now() - t0} ms)`);
   const t = (await ex.wait(taskId, { timeoutMs: 200_000 }))!;
   show(t, Date.now() - t0);
@@ -83,18 +83,18 @@ async function go(label: string, params: unknown, fixture?: string): Promise<Tas
 try {
   let baseUrl: string | undefined;
   if (on("A") || on("B") || on("D")) {
-    const a = await go("A 文生图：1K · png · fast · safety_identifier", {
+    const a = await go("A 文生图：1K · png · fast · safety_identifier", "generate", {
       prompt: "一只戴着红色围巾的橘猫坐在雪地里，电影感光线，简洁构图",
       size: "1K", output_format: "png", optimize_prompt_options: { mode: "fast" }, safety_identifier: "schema-test-001",
     }, "text2image");
     baseUrl = (a.result as any)?.data?.[0]?.url;
   }
-  if (on("B") && baseUrl) await go("B 图生图：以 A 的结果为参考图", { prompt: "把这张图变成水彩画风格，保持构图", image: baseUrl, size: "1K" });
-  if (on("C")) await go("C 图生 RGBA：透明通道输入图 + background=transparent（不传 output_format，看上游是否自动用 png）", {
+  if (on("B") && baseUrl) await go("B 图生图：以 A 的结果为参考图", "generate", { prompt: "把这张图变成水彩画风格，保持构图", image: baseUrl, size: "1K" });
+  if (on("C")) await go("C 图生 RGBA：透明通道输入图（场景 rgba 自动带 background=transparent；不传 output_format）", "rgba", {
     prompt: "把这个红色圆形变成一个带高光的红色玻璃球，保持透明背景",
-    image: rgbaCirclePng(), background: "transparent", size: "1K",
+    image: rgbaCirclePng(), size: "1K",
   }, "rgba");
-  if (on("D") && baseUrl) await go("D 图层拆分：以 A 的结果为输入，size=1K", { prompt: "把猫、围巾和背景分成独立图层", image: baseUrl, layer_decomposition: true, size: "1K" }, "layers");
+  if (on("D") && baseUrl) await go("D 图层拆分：以 A 的结果为输入，size=1K（场景 layers 自动带 layer_decomposition=true）", "layers", { prompt: "把猫、围巾和背景分成独立图层", image: baseUrl, size: "1K" }, "layers");
 } finally {
   ex.stop();
 }

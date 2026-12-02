@@ -1,5 +1,6 @@
 import { collectRefs, refToString, tagText, type RefUse } from "./template-lang.js";
 import type { CapabilityDef, HttpRequestDef, JsonSchema } from "./types.js";
+import { project, scenarioNames } from "./scenario.js";
 import { introducesProps, isPlainObject } from "./util.js";
 
 export interface CapabilityReport {
@@ -11,6 +12,10 @@ export interface CapabilityReport {
   secrets: string[];
   /** 该能力引用的部署配置名（去重、排序） */
   config: string[];
+  /** 场景名（无场景为空数组） */
+  scenarios: string[];
+  /** false = 依赖不可移植的代码钩子 */
+  portable: boolean;
 }
 
 /**
@@ -113,6 +118,25 @@ export function analyzeCapability(def: CapabilityDef): { errors: string[]; repor
   for (const table of Object.values(def.intentMap ?? {})) {
     for (const patch of Object.values(table ?? {})) for (const k of Object.keys(patch ?? {})) intentSupplied.add(k);
   }
+  // 每个场景一个视图：合并后的扁平 Schema，场景固定值视为“必有”的字段
+  const views = scenarioNames(def).map((name) => {
+    const pr = project(def, name);
+    const props0 = isPlainObject(pr.schema.properties) ? (pr.schema.properties as Record<string, unknown>) : {};
+    const fixedProps = Object.fromEntries(Object.entries(pr.fixed).map(([k, v]) => [k, { const: v }]));
+    const req0 = Array.isArray(pr.schema.required) ? (pr.schema.required as string[]) : [];
+    return {
+      name,
+      visible: Object.keys(props0),
+      schema: { ...pr.schema, properties: { ...props0, ...fixedProps }, required: [...req0, ...Object.keys(pr.fixed)] } as JsonSchema,
+    };
+  });
+  const allProps = new Set<string>(); // 调用方可传的字段（不含场景固定值）
+  const propDefs: Record<string, Record<string, unknown>> = {};
+  for (const v of views) {
+    const all = (v.schema.properties ?? {}) as Record<string, Record<string, unknown>>;
+    for (const k of v.visible) allProps.add(k);
+    for (const [k, d] of Object.entries(all)) propDefs[k] ??= d;
+  }
   let wholeInput = false;
   const usedTop = new Set<string>(Object.keys(def.intentMap ?? {}));
   const inputRefs = new Set<string>();
@@ -148,20 +172,33 @@ export function analyzeCapability(def: CapabilityDef): { errors: string[]; repor
       continue;
     }
     usedTop.add(u.ref.path[0]!);
-    const r = lookupInput(def.input, u.ref.path);
-    if (r.status === "missing") {
-      errors.push(`${u.where}: ${tagText(u.ref)} refers to "${r.at}", which is not declared in the input schema (undeclared fields are rejected, so it can never have a value)`);
-    } else if (r.status === "ok" && !r.guaranteed && !u.ref.optional && !intentSupplied.has(u.ref.path[0]!)) {
-      const key = refToString(u.ref);
-      if (!warned.has(key)) {
-        warned.add(key);
-        warnings.push(`{{${key}}} (${u.where}) may be absent at runtime: it is optional and has no default. Use {{${key}?}}, mark it required, or give it a default`);
+
+    // 每个场景（无场景的能力只有一个视图）各查一遍
+    const results = views.map((v) => ({ v, r: lookupInput(v.schema, u.ref.kind === "var" ? u.ref.path : []) }));
+    const missing = results.filter((x) => x.r.status === "missing");
+    if (missing.length === results.length) {
+      const at = (missing[0]!.r as { at: string }).at;
+      errors.push(`${u.where}: ${tagText(u.ref)} refers to "${at}", which is not declared in the input schema (undeclared fields are rejected, so it can never have a value)`);
+      continue;
+    }
+    for (const { v, r } of results) {
+      const tag = v.name ? ` [scenario "${v.name}"]` : "";
+      if (r.status === "missing") {
+        if (!u.ref.optional) {
+          errors.push(`${u.where}: ${tagText(u.ref)} is not available in scenario "${v.name}" (that scenario has no such field); write {{${refToString(u.ref)}?}} so the key is omitted when absent`);
+        }
+      } else if (r.status === "ok" && !r.guaranteed && !u.ref.optional && !intentSupplied.has(u.ref.path[0]!)) {
+        const key = `${refToString(u.ref)}${tag}`;
+        if (!warned.has(key)) {
+          warned.add(key);
+          warnings.push(`{{${refToString(u.ref)}}} (${u.where})${tag} may be absent at runtime: it is optional and has no default. Use {{${refToString(u.ref)}?}}, mark it required, or give it a default`);
+        }
       }
     }
   }
 
   // ── intentMap 自洽 ──
-  const props = isPlainObject(def.input.properties) ? (def.input.properties as Record<string, Record<string, unknown>>) : {};
+  const props = propDefs;
   for (const [field, table] of Object.entries(def.intentMap ?? {})) {
     const prop = props[field];
     if (!prop) {
@@ -201,13 +238,13 @@ export function analyzeCapability(def: CapabilityDef): { errors: string[]; repor
 
   // ── 未使用的入参字段（提示） ──
   if (!wholeInput) {
-    for (const p of Object.keys(props)) {
+    for (const p of allProps) {
       if (!usedTop.has(p)) warnings.push(`input.${p} is declared but never referenced by any request template or intentMap`);
     }
   }
 
   return {
     errors,
-    report: { warnings, inputRefs: [...inputRefs].sort(), secrets: [...secrets].sort(), config: [...configRefs].sort() },
+    report: { warnings, inputRefs: [...inputRefs].sort(), secrets: [...secrets].sort(), config: [...configRefs].sort(), scenarios: [], portable: true },
   };
 }

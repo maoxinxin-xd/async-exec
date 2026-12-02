@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { CapabilityReport } from "./analyze.js";
-import { CapabilityError, CapabilityNotFoundError, SecretNotFoundError, TemplateError } from "./errors.js";
+import { CapabilityError, CapabilityNotFoundError, ScenarioError, SecretNotFoundError, TemplateError } from "./errors.js";
 import {
   buildRequest,
   classifyFetchError,
@@ -14,16 +14,21 @@ import {
   capabilityVersion,
   coerceConfig,
   compile,
+  explainInputErrors,
   formatAjvErrors,
   hashDef,
   resolvePolicy,
+  strictify,
   validateCapability,
+  visibleFields,
   type ResolvedPolicy,
 } from "./schema.js";
+import { addressOf, parseAddress, project, runChecks, scenarioNames } from "./scenario.js";
 import type { TemplateContext } from "./template.js";
 import {
   isTerminal,
   type ArtifactHooks,
+  type CapabilityCard,
   type CapabilityDef,
   type ConfigValue,
   type ErrorCode,
@@ -36,6 +41,7 @@ import {
   type TaskError,
   type TaskRecord,
   type TaskStatus,
+  type ValidationHook,
 } from "./types.js";
 import { clone, extract, fillMissing, isPlainObject, redact, redactDeep, sleep, uuidv7 } from "./util.js";
 
@@ -44,7 +50,10 @@ export interface ExecutorOptions {
   /** 密钥提供者；密钥只在发请求时取用，不落库 */
   secrets?: SecretProvider;
   fetch?: typeof fetch;
-  /** 部署层默认值（按能力 id）：优先级低于调用方、高于 intentMap 与 Schema default */
+  /**
+   * 部署层默认值（键为能力 id，或 `id#场景` 仅对该场景生效，后者优先）：优先级低于调用方、高于 intentMap 与 Schema default。
+   * 只补该场景可见的字段，其余静默忽略（不会因此破坏其他场景）。
+   */
   defaults?: Record<string, Record<string, unknown>>;
   /**
    * 部署期配置（非密钥），供 `{{config.NAME}}` 引用，如 base URL。值可以是字符串（例如来自环境变量），
@@ -96,6 +105,7 @@ export function toPublic(r: TaskRecord): Task {
   return {
     id: r.id,
     capabilityId: r.capabilityId,
+    scenario: r.scenario,
     capabilityVersion: r.capabilityVersion,
     status: r.status,
     input: r.input,
@@ -125,6 +135,7 @@ export class Executor extends EventEmitter {
   private readonly random: () => number;
 
   private caps = new Map<string, CapabilityDef>();
+  private hooks = new Map<string, ValidationHook>(); // 函数不能进 JSON 快照，单独存
   private queue: Array<{ id: string; capabilityId: string; limit: number }> = [];
   private slotOf = new Map<string, string>(); // taskId → capabilityId
   private activeBy = new Map<string, number>(); // capabilityId → 在途数
@@ -162,7 +173,18 @@ export class Executor extends EventEmitter {
     if (existing && capabilityVersion(existing) === capabilityVersion(def) && hashDef(existing) !== hashDef(def)) {
       throw new CapabilityError(`Capability "${def.id}" version "${capabilityVersion(def)}" is already registered with different content; bump the version`);
     }
+    // 示例必须按本场景完整校验通过（示例写错 = 给 agent 教错，直接拒绝注册）
+    const bad: string[] = [];
+    for (const [name, sc] of Object.entries(def.scenarios ?? {})) {
+      if (!sc.example) continue;
+      const r = this.prepareStatic(def, name, sc.example);
+      if (!r.ok) bad.push(`scenarios.${name}.example is invalid: ${r.error.message}`);
+    }
+    if (bad.length) throw new CapabilityError(`Invalid capability "${def.id}"`, bad);
+
     this.caps.set(def.id, clone(def));
+    if (def.hooks?.validate) this.hooks.set(def.id, def.hooks.validate);
+    else this.hooks.delete(def.id);
     for (const w of report.warnings) this.log({ level: "warn", msg: "capability warning", capabilityId: def.id, warning: w });
     return report;
   }
@@ -226,22 +248,34 @@ export class Executor extends EventEmitter {
 
   // ───────────────────────── 对外 API ─────────────────────────
 
-  /** 立即返回 taskId。入参不合法时任务直接是 failed(VALIDATION)，调用方只需一条处理路径。 */
-  async submit(capabilityId: string, params: unknown, opts: SubmitOptions = {}): Promise<{ taskId: string }> {
+  /**
+   * 立即返回 taskId。入参不合法时任务直接是 failed(VALIDATION)，调用方只需一条处理路径。
+   * `address` 是能力 id；能力定义了场景时写成 `id#场景`（地址写错属于调用方式错误，直接抛 ScenarioError）。
+   */
+  async submit(address: string, params: unknown, opts: SubmitOptions = {}): Promise<{ taskId: string }> {
     if (this.stopped || !this.started) throw new Error("Executor is not running");
-    const def = this.caps.get(capabilityId);
-    if (!def) throw new CapabilityNotFoundError(capabilityId);
+    const { id, scenario } = parseAddress(address);
+    const def = this.caps.get(id);
+    if (!def) throw new CapabilityNotFoundError(id);
+    if (def.scenarios) {
+      const names = Object.keys(def.scenarios);
+      if (!scenario) throw new ScenarioError(`Capability "${id}" has scenarios (${names.join(", ")}); use "${id}#<scenario>", e.g. "${id}#${names[0]}"`);
+      if (!def.scenarios[scenario]) throw new ScenarioError(`Capability "${id}" has no scenario "${scenario}"; available: ${names.join(", ")}`);
+    } else if (scenario !== undefined) {
+      throw new ScenarioError(`Capability "${id}" has no scenarios; use "${id}" without "#${scenario}"`);
+    }
 
     if (opts.clientRequestId) {
-      const dup = await this.store.findByClientRequestId(capabilityId, opts.clientRequestId);
+      const dup = await this.store.findByClientRequestId(id, opts.clientRequestId, scenario);
       if (dup) return { taskId: dup.id };
     }
 
-    const prepared = this.prepareInput(def, params);
+    const prepared = await this.prepareInput(def, scenario, params);
     const now = this.now();
     const rec: TaskRecord = {
       id: uuidv7(now),
       capabilityId: def.id,
+      scenario,
       capabilityVersion: capabilityVersion(def),
       capabilitySnapshot: def,
       status: prepared.ok ? "pending" : "failed",
@@ -263,6 +297,43 @@ export class Executor extends EventEmitter {
       this.dispatch();
     }
     return { taskId: rec.id };
+  }
+
+  /** 说明卡：`inputSchema` 就是校验用的那份（场景下已合并为扁平 Schema，没有 allOf/if/then）。地址不存在返回 undefined。 */
+  describe(address: string): CapabilityCard | undefined {
+    const { id, scenario } = parseAddress(address);
+    const def = this.caps.get(id);
+    if (!def) return undefined;
+    if (def.scenarios ? !scenario || !def.scenarios[scenario] : scenario !== undefined) return undefined;
+    const pr = project(def, scenario);
+    const sc = scenario ? def.scenarios![scenario] : undefined;
+    return {
+      id,
+      address: addressOf(id, scenario),
+      scenario,
+      version: capabilityVersion(def),
+      description: def.description,
+      summary: sc?.summary,
+      when: sc?.when,
+      inputSchema: strictify(pr.schema),
+      fixed: pr.fixed,
+      checks: pr.checks,
+      example: sc?.example ? clone(sc.example) : undefined,
+      outputSchema: def.output,
+      portable: !this.hooks.has(id),
+    };
+  }
+
+  /** 全部可调用的地址（有场景的能力每个场景一张卡）。 */
+  listCapabilities(): CapabilityCard[] {
+    const out: CapabilityCard[] = [];
+    for (const def of this.caps.values()) {
+      for (const sc of scenarioNames(def)) {
+        const card = this.describe(addressOf(def.id, sc));
+        if (card) out.push(card);
+      }
+    }
+    return out;
   }
 
   async get(taskId: string): Promise<Task | undefined> {
@@ -321,8 +392,13 @@ export class Executor extends EventEmitter {
 
   // ───────────────────────── 入参处理 ─────────────────────────
 
-  private prepareInput(
+  /**
+   * 同步静态部分（注册时校验示例也用它）：补默认值 → Schema 校验 → 内置检查。不含钩子，不合入 fixed。
+   * 优先级：调用方 > 部署层覆盖 > intentMap > Schema default（Ajv useDefaults 在校验时补）。
+   */
+  private prepareStatic(
     def: CapabilityDef,
+    scenario: string | undefined,
     params: unknown,
   ): { ok: true; input: Record<string, unknown> } | { ok: false; raw: unknown; error: TaskError } {
     let raw: unknown;
@@ -333,24 +409,52 @@ export class Executor extends EventEmitter {
     }
     if (!isPlainObject(raw)) return { ok: false, raw, error: mkErr("VALIDATION", "params must be an object", false) };
 
+    const pr = project(def, scenario);
+    const visible = new Set(visibleFields(def, scenario));
+    // 部署层默认值 / intentMap 只补本场景可见的字段，不会因为“别的场景才有的字段”破坏本场景
+    const only = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([k]) => visible.has(k) && !(k in pr.fixed)));
+
     const input = clone(raw);
-    // 优先级：调用方 > 部署层覆盖 > intentMap > Schema default（由 Ajv useDefaults 在校验时补）
-    const overrides = this.defaults[def.id];
-    if (overrides) fillMissing(input, overrides);
+    const overrides = [scenario ? this.defaults[addressOf(def.id, scenario)] : undefined, this.defaults[def.id]];
+    for (const o of overrides) if (o) fillMissing(input, only(o));
     for (const [field, table] of Object.entries(def.intentMap ?? {})) {
       const v = input[field];
       const patch = v === undefined ? undefined : table[String(v)];
-      if (patch) fillMissing(input, patch);
+      if (patch) fillMissing(input, only(patch));
     }
-    const { validateInput } = compile(def);
+
+    const { validateInput } = compile(def, scenario);
     if (!validateInput(input)) {
-      return {
-        ok: false,
-        raw,
-        error: mkErr("VALIDATION", formatAjvErrors(validateInput.errors), false, { details: validateInput.errors }),
-      };
+      const issues = explainInputErrors(validateInput.errors, def, scenario);
+      return { ok: false, raw, error: mkErr("VALIDATION", issues.map((i) => i.message).join("; "), false, { details: issues }) };
+    }
+    const checkIssues = runChecks(pr.checks, input);
+    if (checkIssues.length) {
+      return { ok: false, raw, error: mkErr("VALIDATION", checkIssues.join("; "), false, { details: checkIssues.map((message) => ({ path: "", keyword: "pixelArea", message })) }) };
     }
     return { ok: true, input };
+  }
+
+  /** 完整流水线：静态校验 → 代码钩子（如有） → 合入场景 fixed */
+  private async prepareInput(
+    def: CapabilityDef,
+    scenario: string | undefined,
+    params: unknown,
+  ): Promise<{ ok: true; input: Record<string, unknown> } | { ok: false; raw: unknown; error: TaskError }> {
+    const r = this.prepareStatic(def, scenario, params);
+    if (!r.ok) return r;
+    const hook = this.hooks.get(def.id);
+    if (hook) {
+      try {
+        const issues = await hook.run(clone(r.input), { scenario });
+        if (Array.isArray(issues) && issues.length) {
+          return { ok: false, raw: params, error: mkErr("VALIDATION", issues.join("; "), false, { details: issues.map((message) => ({ path: "", keyword: "hook", message })) }) };
+        }
+      } catch (e) {
+        return { ok: false, raw: params, error: mkErr("CONFIG", `validate hook threw: ${(e as Error).message}`, false) };
+      }
+    }
+    return { ok: true, input: { ...r.input, ...clone(project(def, scenario).fixed) } };
   }
 
   // ───────────────────────── 调度 ─────────────────────────
@@ -743,7 +847,7 @@ export class Executor extends EventEmitter {
         return;
       }
     }
-    const { validateOutput } = compile(def);
+    const { validateOutput } = compile(def, rec.scenario);
     if (validateOutput && !validateOutput(result)) {
       await this.finish(rec.id, "failed", {
         debug,

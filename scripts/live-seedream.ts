@@ -35,7 +35,7 @@ async function go(label: string, id: string, params: unknown) {
 }
 
 try {
-  await go("① 5.5 原生（预期：网关尚未登记该模型的原生通道）", "image.seedream-5-5", { prompt: "a red apple on a white table", size: "1K" });
+  await go("① 5.5 原生（预期：网关尚未登记该模型的原生通道）", "image.seedream-5-5#generate", { prompt: "a red apple on a white table", size: "1K" });
 } finally {
   ex.stop();
 }

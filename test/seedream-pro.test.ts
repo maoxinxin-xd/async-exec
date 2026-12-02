@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, it } from "node:test";
 import { createExecutor, SqliteStore, type Executor, type ExecutorOptions } from "../src/index.js";
+import { route } from "./route.js";
 import { DEFAULT_BASE_URL, GATEWAY_URL, IMAGES_PATH, SEEDREAM_5_PRO_MODEL, seedream5Pro } from "../capabilities/seedream-5-pro.js";
 
 const fx = (n: string) => JSON.parse(readFileSync(new URL(`./fixtures/seedream-5-pro/${n}.json`, import.meta.url), "utf8"));
@@ -28,7 +29,8 @@ afterEach(() => {
 });
 async function run(params: unknown, opts: Partial<ExecutorOptions> = {}) {
   const ex = await mk(opts);
-  const { taskId } = await ex.submit(ID, params);
+  const [address, p] = route(ID, params);
+  const { taskId } = await ex.submit(address, p);
   return (await ex.wait(taskId, { timeoutMs: 3000 }))!;
 }
 async function rejected(params: unknown, re: RegExp) {
@@ -54,6 +56,8 @@ describe("seedream-5-pro：注册与请求拼装", () => {
     assert.deepEqual(r.warnings, []);
     assert.deepEqual(r.secrets, ["CINDY_LLM_API_KEY"]);
     assert.deepEqual(r.config, ["BASE_URL"]);
+    assert.deepEqual(r.scenarios, ["generate", "layers", "rgba"]);
+    assert.equal(r.portable, true);
   });
 
   it("最小入参：只补 model / response_format / watermark，不擅自加 layer_decomposition", async () => {

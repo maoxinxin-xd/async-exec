@@ -99,6 +99,15 @@ const task = await ex.wait(taskId, { timeoutMs: 30_000 }); // 或自己轮询 ex
 - `unknown` 任务暂无“人工对账”接口。
 - `better-sqlite3` 是原生模块，打包进插件时需要带上对应平台的二进制。
 
+## 场景（Scenarios）
+
+一个能力常有几种用法（例如 5-pro：文生图 / 图层拆分 / 图生透明），各自的必填、可选、禁用字段不同。
+SDK 不用 `allOf / if / then`，而是让每种用法拥有自己的**扁平 Schema**：没声明的字段就不允许，`fixed` 字段由 SDK 自动合入，
+调用写成 `image.seedream-5-pro#layers`。定义仍是纯数据，报错能指出“这个字段在哪个场景可用”，
+`describe()` / `listCapabilities()` 直接给出可作为 LLM 工具参数的扁平 Schema。
+算术类约束用内置检查 `pixelArea`；极少数复杂逻辑可用代码钩子（最后手段，不可移植、必须附文字说明）。
+详见 [docs/SCENARIOS.md](docs/SCENARIOS.md)。
+
 ## 能力 Schema
 
 `capabilities/` 下是真实能力的 Schema 与验证记录，可作为写新能力的参照：
@@ -108,7 +117,7 @@ const task = await ex.wait(taskId, { timeoutMs: 30_000 }); // 或自己轮询 ex
 ## 开发
 
 ```
-npm test        # 205 个用例，使用本地 mock 厂商（test/mock-vendor.ts）
+npm test        # 252 个用例，使用本地 mock 厂商（test/mock-vendor.ts）
 npm run build
 ```
 

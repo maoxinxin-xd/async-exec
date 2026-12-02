@@ -47,9 +47,11 @@ export interface TaskError {
 export interface Task {
   id: string;
   capabilityId: string;
+  /** 提交时选择的场景（能力定义了 scenarios 时必有） */
+  scenario?: string;
   capabilityVersion: string;
   status: TaskStatus;
-  /** 补全默认值之后的最终入参（校验失败时为原始入参） */
+  /** 补全默认值、并合入场景 `fixed` 之后的最终入参（校验失败时为原始入参） */
   input: unknown;
   remoteId?: string;
   /** 0..1 */
@@ -122,6 +124,57 @@ export interface Policy {
 export type ConfigValue = string | number | boolean;
 
 /**
+ * 内置检查（声明式，可序列化）。取代“要在 JSON Schema 里写算术/跨字段逻辑”的需求。
+ * pixelArea：`宽x高` 字符串的总像素与宽高比范围；不是 `宽x高` 形式的值（如档位 "1K"）跳过，由 Schema 负责。
+ */
+export interface PixelAreaCheck {
+  kind: "pixelArea";
+  field: string;
+  min?: number; // 总像素下限（含）
+  max?: number; // 总像素上限（含）
+  ratio?: [number, number]; // 宽/高 的范围（含）
+}
+export type CheckDef = PixelAreaCheck;
+
+/**
+ * 场景：能力的一种用法。不用 allOf/if/then 描述“什么情况下哪些字段被禁用”，
+ * 而是给每种用法一份自己的扁平 Schema：没声明的字段就是不允许（严格模式），必填/枚举各用各的。
+ * 场景 = 能力的共享 `input` + 这里的增量，由 SDK 在注册时合并，不依赖 JSON Schema 关键字。
+ */
+export interface ScenarioDef {
+  /** 一句话说明这个场景做什么（给人和 agent 看） */
+  summary?: string;
+  /** 什么时候该用、什么时候不该用 */
+  when?: string;
+  input?: {
+    /** 替换共享 required（不写则沿用共享 required 中仍存在的字段） */
+    required?: string[];
+    /** 逐键覆盖/新增共享 properties */
+    properties?: Record<string, JsonSchema>;
+  };
+  /** 从共享字段里去掉这些 */
+  omit?: string[];
+  /**
+   * 固定值：校验通过后由 SDK 合入最终入参，调用方不可传也不必传（例如 { layer_decomposition: true }）。
+   * 不能与场景可见的入参字段重名。
+   */
+  fixed?: Record<string, unknown>;
+  checks?: CheckDef[];
+  /** 最小可用示例。注册时会按本场景完整校验，示例写错直接拒绝注册。 */
+  example?: Record<string, unknown>;
+}
+
+/**
+ * 代码钩子（最后手段，**不可移植**）：只在 TS 里可用，不能序列化，agent 与其他语言实现都看不到它的逻辑。
+ * 因此必须附 `description` 文字说明它在做什么。能用场景结构或内置检查表达的，不要用它。
+ */
+export interface ValidationHook {
+  description: string;
+  /** 返回问题列表（空/undefined = 通过）；抛异常按 CONFIG 失败 */
+  run(input: any, ctx: { scenario?: string }): string[] | void | Promise<string[] | void>;
+}
+
+/**
  * 能力声明的部署期配置（非密钥），用 `{{config.NAME}}` 引用。
  * 取值优先级：capabilityConfig[能力 id] > 全局 config > 这里的 default。
  * 值在每次发请求时从运行中的 executor 读取，不随任务快照；因此改 base URL 后重启即对在途任务生效。
@@ -143,8 +196,15 @@ export interface CapabilityDef {
   description?: string;
   /** 部署期配置声明（如 base URL）。密钥请用 `{{secret.NAME}}`，不要放这里。 */
   config?: Record<string, ConfigDecl>;
-  /** 根必须是 type: object。未声明 additionalProperties 的对象一律按 false 处理（严格拒绝未知字段）。 */
+  /**
+   * 根必须是 type: object。未声明 additionalProperties 的对象一律按 false 处理（严格拒绝未知字段）。
+   * 定义了 `scenarios` 时，这里是各场景**共享**的字段，场景在此基础上增量覆盖。
+   */
   input: JsonSchema;
+  /** 场景（见 ScenarioDef）。定义后调用必须写成 `能力id#场景名`。 */
+  scenarios?: Record<string, ScenarioDef>;
+  /** 代码钩子（最后手段，不可移植，不进快照/JSON） */
+  hooks?: { validate?: ValidationHook };
   output?: JsonSchema;
   /**
    * 意图映射：字段名 → 取值 → 要补充的入参片段。
@@ -172,6 +232,7 @@ export interface SubmitOptions {
 export interface TaskRecord {
   id: string;
   capabilityId: string;
+  scenario?: string;
   capabilityVersion: string;
   /** 提交时的能力定义快照：之后改 Schema 不影响在途任务 */
   capabilitySnapshot: CapabilityDef;
@@ -203,6 +264,7 @@ export type MaybePromise<T> = T | Promise<T>;
 export interface ListFilter {
   status?: TaskStatus | TaskStatus[];
   capabilityId?: string;
+  scenario?: string;
   limit?: number; // 默认 50，最大 500
   cursor?: string;
 }
@@ -219,7 +281,7 @@ export interface Store {
     patch: Partial<Omit<TaskRecord, "id">>,
     opts?: { onlyIfStatusIn?: TaskStatus[] },
   ): MaybePromise<TaskRecord | undefined>;
-  findByClientRequestId(capabilityId: string, key: string): MaybePromise<TaskRecord | undefined>;
+  findByClientRequestId(capabilityId: string, key: string, scenario?: string): MaybePromise<TaskRecord | undefined>;
   list(filter: ListFilter): MaybePromise<{ items: TaskRecord[]; nextCursor?: string }>;
   /** 按状态取全部（崩溃恢复用），按 createdAt 升序 */
   listByStatuses(statuses: TaskStatus[]): MaybePromise<TaskRecord[]>;
@@ -245,3 +307,23 @@ export interface LogEvent {
   [k: string]: unknown;
 }
 export type Logger = (e: LogEvent) => void;
+
+/** 给人和 agent 读的能力说明卡：`inputSchema` 就是校验用的那份（场景下已合并为扁平 Schema，无条件关键字）。 */
+export interface CapabilityCard {
+  id: string;
+  /** 调用地址：`id` 或 `id#场景` */
+  address: string;
+  scenario?: string;
+  version: string;
+  description?: string;
+  summary?: string;
+  when?: string;
+  inputSchema: JsonSchema;
+  /** 场景固定值（SDK 自动合入，调用方无需传） */
+  fixed: Record<string, unknown>;
+  checks: CheckDef[];
+  example?: Record<string, unknown>;
+  outputSchema?: JsonSchema;
+  /** 是否依赖不可移植的代码钩子 */
+  portable: boolean;
+}

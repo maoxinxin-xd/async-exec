@@ -12,6 +12,14 @@ export class CapabilityNotFoundError extends Error {
   }
 }
 
+/** 地址写错：能力有场景却没写 `#场景`、场景不存在、或给没有场景的能力写了 `#场景`。是调用方式的错误，不是入参校验失败，直接抛。 */
+export class ScenarioError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ScenarioError";
+  }
+}
+
 export class TemplateError extends Error {
   constructor(message: string) {
     super(message);

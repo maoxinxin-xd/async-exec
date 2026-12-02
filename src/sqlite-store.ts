@@ -6,6 +6,7 @@ const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY,
   capability_id TEXT NOT NULL,
+  scenario TEXT,
   capability_version TEXT NOT NULL,
   capability_snapshot TEXT NOT NULL,
   status TEXT NOT NULL,
@@ -30,14 +31,19 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at DESC, id DESC);
-CREATE UNIQUE INDEX IF NOT EXISTS uq_tasks_client_req
-  ON tasks(capability_id, client_request_id) WHERE client_request_id IS NOT NULL;
+`;
+
+// 去重键含场景：同一个 clientRequestId 在不同场景下是不同请求
+const INDEX_CLIENT_REQ = `
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tasks_client_req2
+  ON tasks(capability_id, ifnull(scenario, ''), client_request_id) WHERE client_request_id IS NOT NULL;
 `;
 
 type Kind = "text" | "json" | "bool" | "num";
 // [record 字段, 列名, 类型]
 const FIELDS: Array<[keyof TaskRecord, string, Kind]> = [
   ["capabilityId", "capability_id", "text"],
+  ["scenario", "scenario", "text"],
   ["capabilityVersion", "capability_version", "text"],
   ["capabilitySnapshot", "capability_snapshot", "json"],
   ["status", "status", "text"],
@@ -114,10 +120,19 @@ export class SqliteStore implements Store {
       if (path !== ":memory:") this.db.pragma("journal_mode = WAL");
       this.db.pragma("synchronous = NORMAL");
       this.db.exec(SCHEMA);
+      this.migrate();
     } catch (e) {
       this.releaseLock();
       throw e;
     }
+  }
+
+  /** 旧库升级：补 scenario 列，并把去重索引换成含场景的版本 */
+  private migrate(): void {
+    const cols = this.db.prepare("PRAGMA table_info(tasks)").all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === "scenario")) this.db.exec("ALTER TABLE tasks ADD COLUMN scenario TEXT");
+    this.db.exec("DROP INDEX IF EXISTS uq_tasks_client_req");
+    this.db.exec(INDEX_CLIENT_REQ);
   }
 
   private acquireLock(lockPath: string): void {
@@ -194,10 +209,10 @@ export class SqliteStore implements Store {
     return info.changes > 0 ? this.get(id) : undefined;
   }
 
-  findByClientRequestId(capabilityId: string, key: string): TaskRecord | undefined {
+  findByClientRequestId(capabilityId: string, key: string, scenario?: string): TaskRecord | undefined {
     const row = this.db
-      .prepare("SELECT * FROM tasks WHERE capability_id = ? AND client_request_id = ?")
-      .get(capabilityId, key) as Record<string, unknown> | undefined;
+      .prepare("SELECT * FROM tasks WHERE capability_id = ? AND ifnull(scenario, '') = ? AND client_request_id = ?")
+      .get(capabilityId, scenario ?? "", key) as Record<string, unknown> | undefined;
     return row ? fromRow(row) : undefined;
   }
 
@@ -212,6 +227,10 @@ export class SqliteStore implements Store {
     if (filter.capabilityId) {
       where.push("capability_id = ?");
       vals.push(filter.capabilityId);
+    }
+    if (filter.scenario) {
+      where.push("scenario = ?");
+      vals.push(filter.scenario);
     }
     if (filter.cursor) {
       const i = filter.cursor.indexOf("|");

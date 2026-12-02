@@ -1,12 +1,17 @@
 import { defineCapability } from "../src/index.js";
 
 /**
- * 能力：Seedream 5.0 pro —— 文生图、单图生图、多图融合、图层拆分、图生透明（RGBA）。
+ * 能力：Seedream 5.0 pro —— 文生图 / 图生图 / 多图融合、图层拆分、图生透明（RGBA）。
  *
  * 协议：火山方舟原生 Images API（POST …/api/v3/images/generations），经 Cindy LLM 网关原生透传前缀 /volcengine 访问。
  * 依据：官方接口文档 + 2026-12-01 对网关的实测（见 capabilities/README.md 的「网关实测规则」）。
  *
- * 不在入参里（传了会被严格拒绝）：
+ * 结构：三个场景，各自一份扁平的入参 Schema（没有 allOf / if / then）。
+ *   - 场景里没声明的字段就是不允许（严格模式）。“图层拆分不能传 background”不用写规则——layers 场景里根本没有这个字段。
+ *   - `fixed` 由 SDK 自动合入：调用方说“我要图层拆分”即可，不用也不能自己带 layer_decomposition。
+ *   - 调用地址：`image.seedream-5-pro#generate` / `#layers` / `#rgba`。
+ *
+ * 不在任何场景里（传了会被严格拒绝）：
  *   - 组图 sequential_image_generation*、流式 stream、tools —— 网关直接拦截（4000001）
  *   - guidance_scale —— 上游明确“当前模型不支持”
  *   - layer_decomposition_options —— 仅 5.5 支持，pro 上上游报错
@@ -19,25 +24,40 @@ export const SEEDREAM_5_PRO_MODEL = "bytedance-seed/seedream-5-pro";
 export const DEFAULT_BASE_URL = "https://llm-api.cindy.com.cn";
 export const IMAGES_PATH = "/volcengine/api/v3/images/generations";
 export const GATEWAY_URL = `${DEFAULT_BASE_URL}${IMAGES_PATH}`;
+export const CAPABILITY_ID = "image.seedream-5-pro";
 
-const TIERS = ["1K", "1.5K", "2K"] as const;
+const TIERS = ["1K", "1.5K", "2K"];
 
-/** `宽x高`。pro 总像素 [1280x720, 2048x2048x1.1025]、宽高比 [1/16,16] 无法用 JSON Schema 表达，网关/上游校验（400，不计费）。 */
-const WXH = "^[1-9][0-9]{2,4}x[1-9][0-9]{2,4}$";
+/** pro 总像素 [1280x720, 2048x2048x1.1025]、宽高比 [1/16, 16]（算术约束，由 checks 承担） */
+const PIXELS = { min: 921_600, max: 4_624_220, ratio: [1 / 16, 16] as [number, number] };
 
-/** 恰好 1 张图：字符串，或只含 1 个元素的数组 */
-const SINGLE_IMAGE = {
-  oneOf: [
-    { type: "string", minLength: 1 },
-    { type: "array", items: { type: "string", minLength: 1 }, minItems: 1, maxItems: 1 },
-  ],
+// ───────────── 可复用的字段定义（TS 里的常量；定义本身仍是纯数据） ─────────────
+
+const IMAGE_DOC =
+  "参考图：公网可访问的 URL，或 `data:image/<小写格式>;base64,<data>`。格式 jpeg/png/webp/bmp/tiff/gif/heic/heif，宽高比 1/16–16，单边>14px，≤30MB，总像素 196–36M。";
+
+/** 字符串或字符串数组：minLength 只约束字符串，items/minItems/maxItems 只约束数组，所以不需要 oneOf */
+const images = (max: number, doc: string) => ({
+  type: ["string", "array"],
+  minLength: 1,
+  items: { type: "string", minLength: 1 },
+  minItems: 1,
+  maxItems: max,
+  description: doc,
+});
+
+const SIZE_FREE = {
+  type: "string",
+  pattern: "^(1K|1\\.5K|2K|[1-9][0-9]{2,4}x[1-9][0-9]{2,4})$",
+  description:
+    "输出尺寸：档位 `1K`/`1.5K`/`2K`（推荐，并在 prompt 里描述比例；缺省 2K），或 `宽x高` 像素（总像素 1280x720–约 4.62M、宽高比 1/16–16，两种写法不可混用）。网关不接受 `4K`、`auto`。",
 };
 
 export const seedream5Pro = defineCapability({
-  id: "image.seedream-5-pro",
-  version: "1",
+  id: CAPABILITY_ID,
+  version: "2",
   description:
-    "Seedream 5.0 pro：文生图、单图生图、多图（2–10）融合、图层拆分（底图 + 最多 16 层）、图生透明 RGBA（须恰好 1 张带透明通道的输入图）。" +
+    "Seedream 5.0 pro：文生图、单图生图、多图（2–10）融合、图层拆分（底图 + 最多 16 层）、图生透明 RGBA。" +
     "交互编辑（用坐标/框选/箭头指定编辑位置）通过在输入图上标注或在 prompt 里描述实现，不需要额外字段。同步返回，图片 URL 24 小时有效。",
 
   // ───────────────────────── 部署期配置 ─────────────────────────
@@ -51,10 +71,10 @@ export const seedream5Pro = defineCapability({
     },
   },
 
-  // ───────────────────────── 入参（= 官方请求体） ─────────────────────────
+  // ───────────────────────── 共享入参（各场景在此基础上增量） ─────────────────────────
   input: {
     type: "object",
-    description: "官方请求体。未声明的字段一律拒绝（上游会静默忽略未知字段，所以这里宁可报错）。",
+    description: "官方请求体中各场景共有的字段。未声明的字段一律拒绝（上游会静默忽略未知字段，所以这里宁可报错）。",
     properties: {
       model: {
         type: "string",
@@ -62,57 +82,17 @@ export const seedream5Pro = defineCapability({
         default: SEEDREAM_5_PRO_MODEL,
         description: "模型 ID（网关侧 ID）。上游实际模型：doubao-seedream-5-0-pro-260628。",
       },
-      prompt: {
-        type: "string",
-        minLength: 1,
-        description:
-          "提示词。图片生成场景必填；图层拆分场景可选（不传则自动识别并拆分主要元素，最多 16 层）。中文建议 ≤300 字，英文建议 ≤600 词；支持中英及多语种。",
-      },
-      image: {
-        description:
-          "参考图：公网可访问的 URL，或 `data:image/<小写格式>;base64,<data>`。" +
-          "生图场景最多 10 张（jpeg/png/webp/bmp/tiff/gif/heic/heif，宽高比 1/16–16，单边>14px，≤30MB，总像素 196–36M）；" +
-          "图层拆分、图生透明 RGBA 场景必须恰好 1 张（图层拆分：png/jpeg，总像素 512×512–6000×6000；RGBA：输入图必须带透明通道）。",
-        oneOf: [
-          { type: "string", minLength: 1 },
-          { type: "array", items: { type: "string", minLength: 1 }, minItems: 1, maxItems: 10 },
-        ],
-      },
-      layer_decomposition: {
-        type: "boolean",
-        description:
-          "图层拆分开关。true：把单张图拆成 1 张底图 + 多个带透明通道的 PNG 图层（pro 最多 16 层）；任一图层失败则整体失败。" +
-          "须恰好 1 张 image；不可同时传 background；size 只能用档位。不传即为图片生成模式。",
-      },
-      size: {
-        type: "string",
-        description:
-          "输出尺寸。生图：档位 `1K`/`1.5K`/`2K`（推荐，并在 prompt 里描述比例；缺省 2K）或 `宽x高` 像素（总像素 1280x720–2048x2048x1.1025≈4.62M、宽高比 1/16–16；两种写法不可混用）。" +
-          "图层拆分：只能用档位 `1K`/`1.5K`/`2K`（不传则按输入图尺寸 auto 输出；网关不接受显式传 `auto`，也不接受 `宽x高`）。",
-        anyOf: [{ enum: [...TIERS] }, { pattern: WXH }],
-      },
       optimize_prompt_options: {
         type: "object",
         description: "提示词优化配置。",
         properties: {
-          mode: {
-            type: "string",
-            enum: ["standard", "fast"],
-            default: "standard",
-            description: "standard：质量更高、耗时较长；fast：更快，效果略低。",
-          },
+          mode: { type: "string", enum: ["standard", "fast"], default: "standard", description: "standard：质量更高、耗时较长；fast：更快，效果略低。" },
         },
       },
       output_format: {
         type: "string",
         enum: ["png", "jpeg"],
-        description: "输出格式，pro 缺省 jpeg。图层拆分时仅控制底图，图层恒为 png。background=transparent 时必须为 png。",
-      },
-      background: {
-        type: "string",
-        enum: ["transparent", "opaque"],
-        description:
-          "透明通道：transparent 输出带透明通道的 RGBA 图；opaque（缺省）输出不透明图。pro 上 transparent 仅支持图生图：须恰好 1 张带透明通道的输入图，不支持纯文生 RGBA，且 output_format 须为 png。图层拆分场景不可传。",
+        description: "输出格式，pro 缺省 jpeg。图层拆分时仅控制底图，图层恒为 png。",
       },
       response_format: {
         type: "string",
@@ -131,29 +111,65 @@ export const seedream5Pro = defineCapability({
         description: "终端用户唯一标识（≤64 位可见 ASCII），建议传用户 ID/邮箱的哈希，勿传明文隐私。接口会原样回传。",
       },
     },
-    // 条件约束（JSON Schema allOf + if/then）。拿不动的（像素总量、宽高比、输入图是否带透明通道）交给网关/上游。
-    allOf: [
-      {
-        if: { properties: { layer_decomposition: { const: true } }, required: ["layer_decomposition"] },
-        then: {
-          required: ["image"],
-          properties: {
-            image: SINGLE_IMAGE,
-            size: { enum: [...TIERS] },
-            background: false,
+  },
+
+  // ───────────────────────── 场景 ─────────────────────────
+  scenarios: {
+    generate: {
+      summary: "文生图、单图生图、多图（最多 10 张）融合。",
+      when: "要凭文字生成新图，或以 1–10 张参考图为依据重绘/融合/改风格时用。要拆图层用 layers；要透明背景的输出用 rgba。",
+      input: {
+        required: ["prompt"],
+        properties: {
+          prompt: {
+            type: "string",
+            minLength: 1,
+            description: "提示词（必填）。中文建议 ≤300 字，英文建议 ≤600 词；支持中英及多语种。",
+          },
+          image: images(10, `${IMAGE_DOC} 最多 10 张；不传即文生图。`),
+          size: SIZE_FREE,
+          background: { type: "string", enum: ["opaque"], description: "不透明（缺省即如此），无需传。要透明输出请用 rgba 场景。" },
+        },
+      },
+      checks: [{ kind: "pixelArea", field: "size", ...PIXELS }],
+      example: { prompt: "一只戴着红色围巾的橘猫坐在雪地里，电影感光线", size: "1K" },
+    },
+
+    layers: {
+      summary: "把一张图拆成 1 张底图 + 多个带透明通道的 PNG 图层（pro 最多 16 层）。",
+      when: "要把一张现成的图分解成可单独编辑的元素（主体、文字、背景…）时用。需要恰好 1 张输入图；不是生成新图。",
+      fixed: { layer_decomposition: true },
+      input: {
+        required: ["image"],
+        properties: {
+          prompt: { type: "string", minLength: 1, description: "说明想怎么拆（可选）。不传则自动识别并拆分主要元素。" },
+          image: images(1, `${IMAGE_DOC} 必须恰好 1 张；图层拆分要求 png/jpeg，总像素 512×512–6000×6000。`),
+          size: {
+            type: "string",
+            enum: TIERS,
+            description: "只能用档位 `1K`/`1.5K`/`2K`；不传则按输入图尺寸输出。网关不接受 `auto` 和 `宽x高`。",
           },
         },
-        else: { required: ["prompt"] },
       },
-      {
-        // 图生透明：恰好 1 张输入图，且输出必须 png
-        if: { properties: { background: { const: "transparent" } }, required: ["background"] },
-        then: {
-          required: ["image"],
-          properties: { image: SINGLE_IMAGE, output_format: { const: "png" } },
+      example: { image: "https://example.com/input.png", size: "1K", prompt: "把主体、文字和背景分成独立图层" },
+    },
+
+    rgba: {
+      summary: "图生透明：以 1 张带透明通道的图为输入，输出带透明通道（RGBA）的 PNG。",
+      when: "要得到带透明背景的图（贴纸、图标、抠好的素材）时用。pro 不支持纯文生 RGBA，必须给 1 张带透明通道的输入图。",
+      fixed: { background: "transparent" },
+      input: {
+        required: ["prompt", "image"],
+        properties: {
+          prompt: { type: "string", minLength: 1, description: "提示词（必填）。" },
+          image: images(1, `${IMAGE_DOC} 必须恰好 1 张，且必须带透明通道（SDK 无法检查，由上游校验）。`),
+          size: SIZE_FREE,
+          output_format: { type: "string", enum: ["png"], description: "只能是 png（透明通道需要）；不传则上游自动使用 png。" },
         },
       },
-    ],
+      checks: [{ kind: "pixelArea", field: "size", ...PIXELS }],
+      example: { prompt: "把这个红色圆形变成带高光的红色玻璃球，保持透明背景", image: "https://example.com/rgba-input.png", size: "1K" },
+    },
   },
 
   // ───────────────────────── 响应（非流式） ─────────────────────────
@@ -178,8 +194,8 @@ export const seedream5Pro = defineCapability({
             background: { type: ["string", "null"], enum: ["transparent", "opaque", null], description: "实际透明度类型。" },
             // —— 图层拆分 ——
             z_index: { type: "integer", description: "叠放顺序。底图 0，图层从 1 起。" },
-            name: { type: "string", description: "图层名称（模型生成）。" },
-            description: { type: "string", description: "图层描述（模型生成）。" },
+            name: { type: "string", description: "图层名称（模型生成，来自不可信的模型输出）。" },
+            description: { type: "string", description: "图层描述（模型生成，来自不可信的模型输出）。" },
             bounding_box: {
               type: "object",
               description: "图层在输出底图坐标系中的边界框；底图不返回。",
@@ -193,7 +209,7 @@ export const seedream5Pro = defineCapability({
       },
       usage: {
         type: "object",
-        description: "用量。计费：仅对成功生成的图片按张计；output_tokens = Σ(宽×高)/256（1248x832=4056，2048x2048=16384）。",
+        description: "用量。计费：仅对成功生成的图片按张计；普通生图 output_tokens = Σ(宽×高)/256；图层拆分的用量不能按尺寸推算，以 usage 为准。",
         properties: {
           generated_images: { type: "integer" },
           input_images: { type: "integer" },
@@ -210,7 +226,7 @@ export const seedream5Pro = defineCapability({
       method: "POST",
       url: `{{config.BASE_URL}}${IMAGES_PATH}`,
       headers: { Authorization: "Bearer {{secret.CINDY_LLM_API_KEY}}" },
-      body: "{{input}}", // 入参即官方请求体（默认值已补全）
+      body: "{{input}}", // 入参即官方请求体（默认值已补全，场景 fixed 已合入）
     },
   },
 
@@ -223,7 +239,7 @@ export const seedream5Pro = defineCapability({
   policy: {
     // 生成接口收费，且网关未声明幂等键：结果不明时不重发
     idempotent: false,
-    // 同步接口；单图约 15–20s，图层拆分最多 17 张，耗时更长
+    // 同步接口；单图约 15–20s，图生图/RGBA 约 60s，图层拆分最多 17 张
     submitTimeoutMs: 180_000,
     deadlineMs: 200_000,
     concurrency: 5,

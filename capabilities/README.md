@@ -5,7 +5,7 @@
 | 文件 | 能力 | 状态 |
 |---|---|---|
 | `seedream-5-pro.ts` | `image.seedream-5-pro` | ✅ 已用真实调用验证 |
-| `seedream-5-5.ts` | `image.seedream-5-5` | ⏸ 搁置：网关原生通道尚未登记该模型 |
+| `seedream-5-5.ts` | `image.seedream-5-5`（同样三个场景） | ⏸ 搁置：网关原生通道尚未登记该模型 |
 
 两个能力共用同一套配置与密钥：`config.BASE_URL`（默认 `https://llm-api.cindy.com.cn`）、`secret.CINDY_LLM_API_KEY`。
 
@@ -18,28 +18,32 @@
 - 模型 ID：`bytedance-seed/seedream-5-pro`（上游实际 `doubao-seedream-5-0-pro-260628`）。
 - 能力：文生图、单图生图、多图融合（2–10）、图层拆分（底图 + 最多 16 层）、图生透明 RGBA、交互编辑（在图上标注或 prompt 描述位置，无需额外字段）。
 
-### 入参
+### 场景与入参
 
 入参即官方请求体，**未声明的字段一律拒绝**（上游会静默忽略未知字段，让它们混进去只会制造“以为生效”的错觉）。
+三种用法各是一个**场景**，各自一份扁平 Schema，**没有 `allOf / if / then`**（机制见 [docs/SCENARIOS.md](../docs/SCENARIOS.md)）。调用地址：
 
-| 字段 | 说明 |
-|---|---|
-| `prompt` | 生图必填；图层拆分可省略 |
-| `image` | URL 或 data URL；生图 1–10 张；图层拆分、RGBA 必须恰好 1 张 |
-| `size` | 档位 `1K`/`1.5K`/`2K`，或 `宽x高`；图层拆分只能档位 |
-| `layer_decomposition` | 图层拆分开关（不传 = 生图） |
-| `background` | `transparent` / `opaque` |
-| `output_format` | `png` / `jpeg`（pro 缺省 jpeg） |
-| `optimize_prompt_options.mode` | `standard`（缺省）/ `fast` |
-| `response_format` | `url`（缺省，24h 签名链接）/ `b64_json` |
-| `watermark` | 缺省 **false**（官方缺省 true） |
-| `safety_identifier` | ≤64 位可见 ASCII，原样回传 |
+| 场景 | 地址 | 做什么 | 必填 | `fixed`（SDK 自动带） |
+|---|---|---|---|---|
+| `generate` | `image.seedream-5-pro#generate` | 文生图 / 图生图 / 多图融合 | `prompt` | — |
+| `layers` | `image.seedream-5-pro#layers` | 拆成底图 + 透明图层（最多 16 层） | `image`（恰好 1 张） | `layer_decomposition: true` |
+| `rgba` | `image.seedream-5-pro#rgba` | 图生透明 RGBA | `prompt` + `image`（恰好 1 张，须带透明通道） | `background: "transparent"` |
 
-条件约束（`allOf` + `if/then`）：
+| 字段 | 所在场景 | 说明 |
+|---|---|---|
+| `prompt` | generate、rgba 必填；layers 可选 | |
+| `image` | 全部 | URL 或 data URL；generate 1–10 张，layers/rgba 恰好 1 张（字符串或单元素数组） |
+| `size` | 全部 | generate/rgba：档位 `1K`/`1.5K`/`2K` 或 `宽x高`；layers：只能档位 |
+| `background` | 仅 generate | 只能 `opaque`（缺省即如此）；要透明用 rgba |
+| `output_format` | 共享；rgba 里只能 `png` | `png` / `jpeg`（pro 缺省 jpeg）；layers 时仅作用于底图 |
+| `optimize_prompt_options.mode` | 共享 | `standard`（缺省）/ `fast` |
+| `response_format` | 共享 | `url`（缺省，24h 签名链接）/ `b64_json` |
+| `watermark` | 共享 | 缺省 **false**（官方缺省 true） |
+| `safety_identifier` | 共享 | ≤64 位可见 ASCII，原样回传 |
 
-- 图层拆分：必须带且仅带 1 张 `image`；`size` 只能档位；不可传 `background`。
-- `background: transparent`：必须带且仅带 1 张 `image`；`output_format` 只能是 `png`（不传则上游自动用 png）。
-- 无法用 JSON Schema 表达的（像素总量、宽高比、输入图是否带透明通道）交给网关/上游，返回 400 且不计费。
+结构表达的规则（无需任何条件关键字）：layers 里没有 `background` 字段（所以不可传）、`size` 是枚举（所以不能写 `宽x高`/`auto`）、`image` 恰好 1 张；
+rgba 里 `output_format` 只剩 `png`。算术约束用内置检查：generate / rgba 的 `size` 为 `宽x高` 时检查总像素 1280x720–约 4.62M 与宽高比 1/16–16
+（超出会在**本地**被拦下，不再发请求）。输入图是否带透明通道只有上游能判断，交给上游（400，不计费）。
 
 不在入参里：组图 `sequential_image_generation*`、流式 `stream`、`tools`、`guidance_scale`、`layer_decomposition_options`（仅 5.5）、`seed`（官方未列）。
 
@@ -56,7 +60,8 @@
 | 项 | 状态 |
 |---|---|
 | 注册静态检查 | ✅ 无警告 |
-| 离线：入参校验矩阵、请求拼装、真实响应固件、错误/重试策略（`test/seedream-pro.test.ts`，固件在 `test/fixtures/seedream-5-pro/`） | ✅ |
+| 离线：入参校验矩阵、请求拼装、真实响应固件、错误/重试策略（`test/seedream-pro.test.ts`，固件在 `test/fixtures/seedream-5-pro/`）。迁移到场景写法前后，这套断言一条未改（`test/route.ts` 适配） | ✅ |
+| 场景写法下三个场景的真实调用（generate / rgba / layers）均复测通过 | ✅ |
 | 真实：文生图（1K · png · fast · safety_identifier） | ✅ 约 12–14s |
 | 真实：图生图（`input_images=1`） | ✅ 约 60s |
 | 真实：图生透明 RGBA（不传 `output_format`） | ✅ 返回 `png/transparent`，约 57–60s |
