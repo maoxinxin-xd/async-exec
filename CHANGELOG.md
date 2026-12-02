@@ -8,6 +8,11 @@
 
 - 内置检查 `count`：统计数组字段里满足条件的元素个数（`where` / `min` / `max` / `label`），用于 “content 数组 + role” 形式的接口（Seedance、MiniMax H3、万相 3.0 等）。
 - 能力 `video.seedance-2-5`、`video.seedance-2-5-flash`（火山方舟直连）：文生、首帧、首尾帧、全模态参考、视频编辑、视频延长 6 个场景；按官方文档编写，尚未真实调用验证。
+- 能力 `image.seedream-5-pro` 改为直连火山方舟官方接口（`ARK_API_KEY`，模型 `doubao-seedream-5-0-pro-260628`）：`generate` / `layers` / `rgba` 三个场景，规则与错误目录按官方文档和错误码重写；图层拆分支持 `size=auto`。按官方文档编写，尚未真实调用验证（`experimental`）。
+
+### 移除 / Removed
+
+- 原经 Cindy LLM 网关的 `image.seedream-5-pro`（早期验证 SDK 的产物）归档为 `archive/image.seedream-5-pro.cindy-gateway/`（id 改为 `image.seedream-5-pro.cindy-gateway`，`deprecated`），不再属于能力目录；它的真实调用固件仍作为 SDK 回归测试样本（`test/seedream-gateway.test.ts`）。用到网关地址、`CINDY_LLM_API_KEY` 或入参 `model: "bytedance-seed/seedream-5-pro"` 的调用方，请改用直连定义，或在 Cindy 插件里使用 `image.seedream-5-pro.cindy-media`。
 
 ### 改进 / Changed
 

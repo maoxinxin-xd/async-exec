@@ -267,7 +267,7 @@ npx async-exec skill install                 # → .claude/skills/async-exec-cap
 
 - [能力定义规范](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/SCHEMA.md)：字段、规则、错误目录、密钥、driver、对账
 - [场景](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/SCENARIOS.md) · [模板语言](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/TEMPLATE.md) · [存储](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/STORES.md) · [架构](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/ARCHITECTURE.md)
-- [真实能力示例](https://github.com/maoxinxin-xd/async-exec/tree/main/capabilities)：Seedream 5.0 pro 的两份定义（直连网关 / 经 Cindy 宿主），附验证记录
+- [真实能力示例](https://github.com/maoxinxin-xd/async-exec/tree/main/capabilities)：Seedream 5.0 pro（直连火山方舟 / 经 Cindy 宿主）与 Seedance 2.5 系列，附验证记录
 - [更新日志](https://github.com/maoxinxin-xd/async-exec/blob/main/CHANGELOG.md)
 
 ## 边界

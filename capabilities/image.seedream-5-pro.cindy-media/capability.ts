@@ -3,8 +3,8 @@ import { CAPABILITY_SCHEMA_URL, defineCapability } from "../../src/core.js";
 /**
  * 能力：Seedream 5.0 pro —— 经 Cindy 插件宿主的媒体直调（driver: cindy-media）。
  *
- * 与 capabilities/image.seedream-5-pro（driver: http，直连网关）是**两份独立的定义**：
- * 虽然宿主背后走的是同一个网关，但这是另一种执行方式，契约以 Cindy 通道自己的 Guide 为准：
+ * 与 capabilities/image.seedream-5-pro（driver: http，直连火山方舟）是**两份独立的定义**：
+ * 背后是同一个模型，但这是另一种执行方式，契约以 Cindy 通道自己的 Guide 为准：
  *   - model 由能力定义给出、由宿主注入，**不在 body 里**；
  *   - 网关地址、凭证、计费都由宿主管理——所以这里**没有** BASE_URL 配置、**没有**密钥声明；
  *   - 只能用 Guide 允许的字段（additionalProperties:false），图层拆分、透明背景等原生字段在这条通道上不可用。

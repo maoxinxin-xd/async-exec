@@ -276,7 +276,7 @@ The detailed docs are written in Chinese:
 
 - [Capability definition spec](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/SCHEMA.md): fields, rules, error catalog, secrets, drivers, reconciliation
 - [Scenarios](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/SCENARIOS.md) · [Template language](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/TEMPLATE.md) · [Storage](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/STORES.md) · [Architecture](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/ARCHITECTURE.md)
-- [Real capability examples](https://github.com/maoxinxin-xd/async-exec/tree/main/capabilities): two definitions of Seedream 5.0 pro (direct gateway / via the Cindy host) with verification records
+- [Real capability examples](https://github.com/maoxinxin-xd/async-exec/tree/main/capabilities): Seedream 5.0 pro (direct to Volcengine Ark / via the Cindy host) and the Seedance 2.5 family, with verification records
 - [Changelog](https://github.com/maoxinxin-xd/async-exec/blob/main/CHANGELOG.md)
 
 ## Limits

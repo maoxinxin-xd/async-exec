@@ -28,7 +28,7 @@
 ```ts
 defineCapability({
   id: "image.seedream-5-pro",
-  input: { type: "object", properties: { /* 各场景共享的字段：model、response_format、watermark… */ } },
+  input: { type: "object", properties: { /* 各场景共享的字段：response_format、watermark… */ } },
   scenarios: {
     generate: {
       summary: "文生图、单图生图、多图融合。",
@@ -42,7 +42,7 @@ defineCapability({
     },
     layers: {
       fixed: { layer_decomposition: true },       // SDK 自动合入，调用方不用也不能传
-      input: { required: ["image"], properties: { image: {…}, size: { enum: ["1K", "1.5K", "2K"] } } },
+      input: { required: ["image"], properties: { image: {…}, size: { enum: ["1K", "1.5K", "2K", "auto"] } } },
       example: { image: "https://example.com/a.png" },
     },
   },

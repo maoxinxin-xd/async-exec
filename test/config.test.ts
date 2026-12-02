@@ -3,7 +3,7 @@ import { afterEach, describe, it } from "node:test";
 import { CapabilityError, Executor, createExecutor, envConfig, TemplateSyntaxError, type CapabilityDef, type ExecutorOptions } from "../src/index.js";
 import { parseTemplateString } from "../src/internal.js";
 import { SqliteStore } from "../src/sqlite.js";
-import { seedream5Pro, DEFAULT_BASE_URL, IMAGES_PATH } from "../capabilities/image.seedream-5-pro/capability.js";
+import { seedream5Pro, ARK_BASE_URL, IMAGES_PATH } from "../capabilities/image.seedream-5-pro/capability.js";
 
 const sent: Array<{ url: string; body: any; headers: any }> = [];
 const fakeFetch: typeof fetch = async (url, init) => {
@@ -223,9 +223,9 @@ describe("config：seedream-5-pro 的 BASE_URL", () => {
     const { taskId } = await ex.submit("image.seedream-5-pro#generate", { prompt: "x" });
     return (await ex.wait(taskId, { timeoutMs: 3000 }))!;
   };
-  it("缺省指向 Cindy 网关", async () => {
+  it("缺省指向方舟官方地址", async () => {
     await withSeedream({});
-    assert.equal(sent[0]!.url, `${DEFAULT_BASE_URL}${IMAGES_PATH}`);
+    assert.equal(sent[0]!.url, `${ARK_BASE_URL}${IMAGES_PATH}`);
   });
   it("可覆盖为测试环境，路径保持不变", async () => {
     await withSeedream({ config: { BASE_URL: "https://llm-test.example.com" } });

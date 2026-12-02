@@ -13,7 +13,9 @@
  */
 import { CAPABILITY_SCHEMA_URL, defineCapability, type CapabilityDef, type CheckDef, type JsonSchema } from "../../src/core.js";
 
-export const ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3";
+import { ARK_BASE_URL, ARK_ERRORS_DOC, BASE_URL_PATTERN } from "./ark.js";
+
+export { ARK_BASE_URL };
 export const TASKS_PATH = "/contents/generations/tasks";
 
 export const DOCS = {
@@ -21,7 +23,7 @@ export const DOCS = {
   get: "https://ark.volcengine.com/region:cn-beijing/docs/get-video-generation-task-api",
   cancel: "https://ark.volcengine.com/region:cn-beijing/docs/cancel-or-delete-video-generation-tasks-api",
   guide: "https://ark.volcengine.com/region:cn-beijing/docs/seedance-2-5",
-  errors: "https://ark.volcengine.com/region:cn-beijing/docs/error-codes",
+  errors: ARK_ERRORS_DOC,
 };
 
 export interface SeedanceVariant {
@@ -161,7 +163,7 @@ export function seedance25(v: SeedanceVariant): CapabilityDef {
       BASE_URL: {
         description: "方舟 API 的 base URL（含 /api/v3，不带结尾斜杠）。走网关或其他地域时覆盖。",
         default: ARK_BASE_URL,
-        pattern: "^https?://[^\\s?#]*[^/\\s?#]$",
+        pattern: BASE_URL_PATTERN,
       },
     },
     secrets: { ARK_API_KEY: { description: "火山方舟 API Key：方舟控制台 → API Key 管理。账号需先开通该模型（余额 > 200 元或有资源包）。" } },

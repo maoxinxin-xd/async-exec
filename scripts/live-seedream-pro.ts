@@ -1,7 +1,8 @@
 /**
- * 真实调用（会产生少量费用）：文生图 / 图生图 / 图生透明 RGBA / 图层拆分。
- *   CINDY_LLM_API_KEY=sk-... npx tsx scripts/live-seedream-pro.ts [A B C D ...]   不传则全跑
+ * 真实调用 Seedream 5.0 pro（火山方舟直连，会产生少量费用）：文生图 / 图生图 / 图生透明 RGBA / 图层拆分。
+ *   ARK_API_KEY=… npm run live:seedream-pro -- [A B C D E]   不传则跑 A–D（E 是不计费的错误演示，需单独指定）
  * 密钥只经环境变量进入 SecretProvider，不写文件、不落库。SEEDREAM_BASE_URL 可覆盖 base URL。
+ * DUMP_DIR=capabilities/image.seedream-5-pro/fixtures 时把脱敏后的真实响应存成测试固件。
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
@@ -69,7 +70,7 @@ function dump(name: string, t: Task) {
 const want = new Set(process.argv.slice(2).map((s) => s.toUpperCase()));
 const on = (k: string) => (want.size === 0 ? k !== "E" : want.has(k)); // E 单独选择
 // 直接从权威定义 capability.json 加载（和任何其他语言/调用方拿到的是同一份）
-const ex = await createExecutor({ store: new SqliteStore(":memory:"), secrets: envSecrets(), config: envConfig("SEEDREAM_") }, [loadCapability("capabilities/image.seedream-5-pro/capability.json")]);
+const ex = await createExecutor({ store: new SqliteStore(":memory:"), secrets: envSecrets(), config: envConfig("SEEDREAM_") /* 不用 ARK_ 前缀：否则 ARK_API_KEY 会被当成配置读进来 */ }, [loadCapability("capabilities/image.seedream-5-pro/capability.json")]);
 
 const sv = await ex.verifySecrets(); // 启动时先检查密钥是否齐全（只报名字，不碰值）
 console.log(sv.ok ? "密钥检查：齐全 ✓" : `密钥检查：缺失 ${sv.missing.map((m) => `${m.secret}（${m.description ?? ""}）`).join(", ")}`);
@@ -102,7 +103,7 @@ try {
     prompt: "把这个红色圆形变成一个带高光的红色玻璃球，保持透明背景",
     image: rgbaCirclePng(), size: "1K",
   }, "rgba");
-  if (on("D") && baseUrl) await go("D 图层拆分：以 A 的结果为输入，size=1K（场景 layers 自动带 layer_decomposition=true）", "layers", { prompt: "把猫、围巾和背景分成独立图层", image: baseUrl, size: "1K" }, "layers");
+  if (on("D") && baseUrl) await go("D 图层拆分：以 A 的结果为输入，size=auto（场景 layers 自动带 layer_decomposition=true）", "layers", { prompt: "把猫、围巾和背景分成独立图层", image: baseUrl, size: "auto" }, "layers");
   if (on("E")) await go("E 错误目录演示（不计费）：参考图地址不可下载 → 上游 400，错误目录给出可执行的建议", "generate", { prompt: "x", image: "https://invalid.invalid/none.png" });
 } finally {
   ex.stop();

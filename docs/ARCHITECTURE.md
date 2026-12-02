@@ -58,7 +58,7 @@ SDK 只负责中间这层：任务怎么推进、什么时候重试、错误怎�
 flowchart TB
   subgraph defs["两份独立的能力定义（同源不共用）"]
     direction TB
-    c1["image.seedream-5-pro<br/>config: BASE_URL · secrets: API 密钥<br/>场景：generate / layers / rgba"]
+    c1["image.seedream-5-pro<br/>config: BASE_URL · secrets: ARK_API_KEY<br/>场景：generate / layers / rgba"]
     c2["image.seedream-5-pro.cindy-media<br/>无 config · 无 secrets<br/>场景：generate（Guide 字段）"]
   end
 
@@ -66,20 +66,22 @@ flowchart TB
   c2 --> d2["cindy-media driver<br/>cindy.send(media_request)"]
 
   d2 --> host["Cindy 宿主<br/>注入 model · 管凭证与计费"]
-  d1 --> gw["模型网关<br/>/volcengine 原生路由"]
-  host --> gw
-  gw --> up["Seedream 5.0 pro"]
+  host --> gw["模型网关"]
+  d1 --> ark["火山方舟官方接口<br/>/api/v3/images/generations"]
+  gw --> ark
+  ark --> up["Seedream 5.0 pro"]
 
   x["x-* 第三方 driver<br/>CLI · MCP · gRPC …"] -.-> other["其他执行方式"]
 ```
 
-两条通道最后到的是同一个网关，但各自的契约不同：直连可用图层拆分、透明背景；经宿主只收 Cindy Guide 列出的字段。
+两条通道最后到的是同一个模型，但各自的契约不同：直连方舟可用图层拆分、透明背景；经宿主只收 Cindy Guide 列出的字段。
 所以定义分开写、规则证据分开存（各自的 `fixtures/`），不共用。
 
 | 图中模块 | 源码 |
 |---|---|
 | 直连定义 | `capabilities/image.seedream-5-pro/` |
 | 宿主通道定义 | `capabilities/image.seedream-5-pro.cindy-media/` |
+| 已归档的网关版定义 | `archive/image.seedream-5-pro.cindy-gateway/`（早期验证用，不再维护） |
 | http driver | `src/drivers/http.ts`、`src/http.ts` |
 | cindy-media driver | `src/drivers/cindy-media.ts`（宿主错误码分类：`classifyHostError`） |
 | 第三方 driver 命名与替换 | `src/executor.ts`（`ExecutorOptions.drivers`，名字须为 `x-*`） |

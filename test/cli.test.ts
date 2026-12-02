@@ -106,8 +106,9 @@ describe("cli：new → validate → dry-run → build", () => {
     try {
       const r = await cli(["dry-run", "capabilities/image.seedream-5-pro", "--scenario", "layers"]);
       assert.equal(r.code, 0, r.out + r.err);
-      assert.match(r.out, /POST https:\/\/llm-api\.cindy\.com\.cn\/volcengine\/api\/v3\/images\/generations/);
-      assert.match(r.out, /Authorization: Bearer <secret:CINDY_LLM_API_KEY>/);
+      assert.match(r.out, /POST https:\/\/ark\.cn-beijing\.volces\.com\/api\/v3\/images\/generations/);
+      assert.match(r.out, /Authorization: Bearer <secret:ARK_API_KEY>/);
+      assert.match(r.out, /"model": "doubao-seedream-5-0-pro-260628"/);
       assert.match(r.out, /"layer_decomposition": true/);
       assert.equal(called, 0);
     } finally {

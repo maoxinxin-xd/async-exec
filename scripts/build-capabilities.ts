@@ -3,6 +3,7 @@
  *   schema/capability.schema.json        元 Schema（来自 src/meta-schema.ts）
  *   capabilities/<id>/capability.json    由同目录 capability.ts 生成的规范化定义
  *   capabilities/<id>/CAPABILITY.md      说明文档
+ *   archive/<id>/…                       已归档定义的同类生成物
  *
  *   npm run capabilities:build     写入
  *   npm run capabilities:check     只检查是否与已提交的一致（有漂移则退出码 1）
@@ -28,9 +29,14 @@ else if (check) {
   io.out(`  wrote   ${metaFile}`);
 }
 
-const r = await buildDir("capabilities", { check, io });
-drift += r.drift;
-if (r.errors) process.exit(1);
+let errors = 0;
+// archive/ 里是已归档的定义：不再维护，但生成物仍要与定义一致（SDK 改了渲染方式时一起更新）
+for (const dir of ["capabilities", "archive"]) {
+  const r = await buildDir(dir, { check, io });
+  drift += r.drift;
+  errors += r.errors;
+}
+if (errors) process.exit(1);
 if (check && drift) {
   console.error(`\n${drift} generated file(s) are out of date. Run: npm run capabilities:build`);
   process.exit(1);

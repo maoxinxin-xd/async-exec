@@ -187,7 +187,7 @@ SDK 不定义"计费"。你想标注什么就写什么，SDK 原样保留、不�
 原始错误码保留在 `error.details.hostErrorCode`，错误目录可用 `regex` 匹配 `"<错误码>: <信息>"`。
 目前只支持 sync；`operation` 限 `image.generate` / `audio.speech`。
 
-**同源也写两份**：即使两种执行方式背后是同一个网关（如 `image.seedream-5-pro` 与 `image.seedream-5-pro.cindy-media`），
+**同源也写两份**：即使两种执行方式背后是同一个模型（如直连方舟的 `image.seedream-5-pro` 与经 Cindy 宿主的 `image.seedream-5-pro.cindy-media`），
 契约也各自独立维护——字段白名单、规则证据、错误目录都以那条通道自己的文档和实测为准，不共用定义。
 
 ### 接入新的执行方式：`Driver` 接口
