@@ -1,6 +1,6 @@
 {
   "name": "@miragari/async-exec",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Schema 驱动的统一异步执行器：任何 API（同步或异步）提交即得 taskId，后台推进、可查询、可对账。Schema-driven async task executor SDK: submit to any API, get a taskId instantly, track it to completion.",
   "license": "MIT",
   "author": "maoxinxin-xd",

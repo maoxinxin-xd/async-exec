@@ -2,7 +2,7 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/)，版本号遵循 [SemVer](https://semver.org/)（0.x 阶段次版本号可能包含不兼容变更）。
 
-## 未发布 / Unreleased
+## 0.2.0 — 命令行与 Agent skill / CLI and agent skill
 
 ### 新增 / Added
 
