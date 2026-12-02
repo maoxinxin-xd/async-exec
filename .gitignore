@@ -7,8 +7,3 @@ dist
 .env.*
 .DS_Store
 *.log
-
-# Cindy 插件应用的构建产物（由 apps/cindy-plugin 的 npm run build 生成）
-apps/cindy-plugin/plugin/main.js
-apps/cindy-plugin/src/validators.generated.cjs
-*.cindy
