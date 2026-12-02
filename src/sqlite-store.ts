@@ -273,7 +273,7 @@ export class SqliteStore implements Store {
 
   deleteFinishedBefore(ts: number): number {
     return this.db
-      .prepare("DELETE FROM tasks WHERE finished_at IS NOT NULL AND finished_at < ?")
+      .prepare("DELETE FROM tasks WHERE finished_at IS NOT NULL AND finished_at < ? AND status <> 'unknown'")
       .run(ts).changes;
   }
 

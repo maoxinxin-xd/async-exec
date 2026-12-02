@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, describe, it } from "node:test";
-import { SqliteStore, type CapabilityDef, type Executor } from "../src/index.js";
+import { type CapabilityDef, type Executor } from "../src/index.js";
+import { SqliteStore } from "../src/sqlite.js";
 import { makeExec, tmpDb, waitFor } from "./helpers.js";
 import { startVendor } from "./mock-vendor.js";
 

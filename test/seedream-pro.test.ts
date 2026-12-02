@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, it } from "node:test";
-import { createExecutor, SqliteStore, type Executor, type ExecutorOptions } from "../src/index.js";
+import { createExecutor, type Executor, type ExecutorOptions } from "../src/index.js";
+import { SqliteStore } from "../src/sqlite.js";
 import { route } from "./route.js";
 import { DEFAULT_BASE_URL, GATEWAY_URL, IMAGES_PATH, SEEDREAM_5_PRO_MODEL, seedream5Pro } from "../capabilities/image.seedream-5-pro/capability.js";
 

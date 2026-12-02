@@ -17,7 +17,7 @@ import {
   type Executor,
   type ExecutorOptions,
   type Task,
-} from "async-exec/core";
+} from "@miragari/async-exec/core";
 
 export const capability = capabilityJson as unknown as CapabilityDef;
 export const ADDRESS = `${capability.id}#generate`;

@@ -156,7 +156,7 @@ stateDiagram-v2
 
 ```mermaid
 flowchart TB
-  subgraph node["Node 应用 · 入口 async-exec"]
+  subgraph node["Node 应用 · 主入口 + /sqlite /pg"]
     direction TB
     n1["core 全部能力"]
     n2["SqliteStore ｜ PgStore"]
@@ -171,7 +171,7 @@ flowchart TB
     b1 --> b4["说明卡 → ghost.json 工具参数"]
   end
 
-  subgraph sandbox["Cindy 插件沙箱 · 入口 async-exec/core"]
+  subgraph sandbox["Cindy 插件沙箱 · 入口 /core"]
     direction TB
     s1["禁止 eval · 只有全局 cindy"]
     s2["MemoryStore"]
@@ -183,12 +183,12 @@ flowchart TB
   b3 --> sandbox
 ```
 
-`async-exec/core` 不依赖 Node，`npm run check:portable` 会以浏览器平台打包来保证这一点。
+`@miragari/async-exec/core` 不依赖 Node，`npm run check:portable` 会以浏览器平台打包来保证这一点。
 沙箱里用不了 Ajv 运行时编译，所以校验代码在构建期生成；预编译与运行时用同一套 Ajv 选项，结果和报错一致（`test/cindy-media.test.ts` 保证）。
 
 | 图中模块 | 源码 |
 |---|---|
-| Node 入口 | `src/index.ts`（= `src/core.ts` + SQLite / PostgreSQL 存储、文件加载、预编译生成）；测试工具 `src/testing.ts`（`async-exec/testing`） |
+| Node 入口 | `src/index.ts`（= `src/core.ts` + 文件加载、预编译生成）；存储 `src/sqlite.ts`（`/sqlite`）、`src/pg.ts`（`/pg`）；测试工具 `src/testing.ts`（`/testing`）。仓库内部用的实现细节在 `src/internal.ts`（不发布） |
 | 可移植入口 | `src/core.ts`；检查脚本 `scripts/check-portable.ts` |
 | 插件构建 | `apps/cindy-plugin/scripts/build.ts`（清单定义 `apps/cindy-plugin/src/manifest.ts`） |
 | 插件运行 | 沙箱入口 `apps/cindy-plugin/src/main.ts`、工具逻辑 `apps/cindy-plugin/src/app.ts`；打包产物测试 `apps/cindy-plugin/test/run-bundle.mjs` |

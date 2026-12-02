@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { CapabilityError, Executor, SqliteStore, TemplateSyntaxError, parseTemplateString, type CapabilityDef } from "../src/index.js";
+import { CapabilityError, Executor, TemplateSyntaxError, type CapabilityDef } from "../src/index.js";
+import { parseTemplateString } from "../src/internal.js";
+import { SqliteStore } from "../src/sqlite.js";
 import { lookupInput } from "../src/analyze.js";
 
 const base = (over: Partial<CapabilityDef> = {}): CapabilityDef => ({

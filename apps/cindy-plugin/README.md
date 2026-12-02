@@ -33,7 +33,7 @@ apps/cindy-plugin/
 └── plugin/           插件包目录：ghost.json、README.md 入库；main.js 与 .cindy 是构建产物
 ```
 
-SDK 与能力定义通过 `tsconfig.json` 的路径映射引用（`async-exec`、`async-exec/core`、`@capabilities/*`），
+SDK 与能力定义通过 `tsconfig.json` 的路径映射引用（`@miragari/async-exec`、`@miragari/async-exec/core`、`@capabilities/*`），
 tsx 与 esbuild 都按它解析，所以改了 SDK 源码不需要先编译 `dist/`。
 
 ## 沙箱约束与对应做法

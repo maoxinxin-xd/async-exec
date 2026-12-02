@@ -28,9 +28,9 @@
 
 | 存储 | 入口 | 持久化 | 适用 |
 |---|---|---|---|
-| `MemoryStore` | `async-exec/core` | 否（进程结束即丢） | 测试、浏览器 / 插件沙箱 |
-| `SqliteStore` | `async-exec` | 是（文件，WAL） | 默认；单机服务、桌面应用 |
-| `PgStore` | `async-exec` | 是 | 已经有 PostgreSQL、或需要和业务数据放在一起 |
+| `MemoryStore` | `@miragari/async-exec`（或 `/core`） | 否（进程结束即丢） | 测试、浏览器 / 插件沙箱 |
+| `SqliteStore` | `@miragari/async-exec/sqlite`（需要 `better-sqlite3`） | 是（文件，WAL） | 默认；单机服务、桌面应用 |
+| `PgStore` | `@miragari/async-exec/pg`（需要 `pg` 或兼容连接池） | 是 | 已经有 PostgreSQL、或需要和业务数据放在一起 |
 
 注意：`MemoryStore` 下崩溃恢复和 `unknown` 对账都无从谈起——重启后任务记录已经没了。
 
@@ -38,7 +38,8 @@
 
 ```ts
 import pg from "pg";
-import { createExecutor, PgStore } from "async-exec";
+import { createExecutor, envSecrets } from "@miragari/async-exec";
+import { PgStore } from "@miragari/async-exec/pg";
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 const store = await PgStore.open({ pool });            // 缺省表 public.async_exec_tasks，不存在则建表
@@ -70,7 +71,7 @@ await pool.end();
 
 ```ts
 // node:test
-import { runStoreConformance } from "async-exec/testing";
+import { runStoreConformance } from "@miragari/async-exec/testing";
 runStoreConformance("MyStore", {
   create: async () => MyStore.open(/* 一个空的库 / 表 */),
   destroy: async (s) => { await s.close(); /* 删表 */ },

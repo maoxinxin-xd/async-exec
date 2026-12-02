@@ -11,7 +11,7 @@ import { execSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Executor, generateStandaloneValidators, MemoryStore } from "async-exec";
+import { Executor, generateStandaloneValidators, MemoryStore } from "@miragari/async-exec";
 import { ADDRESS, capability } from "../src/app.js";
 import { buildManifest } from "../src/manifest.js";
 

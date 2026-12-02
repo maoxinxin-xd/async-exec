@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import {
-  CapabilityError, Executor, SqliteStore, createExecutor, defaultNextAction, matchErrorRule, normalizeRules, renderCapabilityMarkdown,
-  type CapabilityDef, type ErrorRule, type ExecutorOptions,
-} from "../src/index.js";
+import { CapabilityError, Executor, createExecutor, renderCapabilityMarkdown, type CapabilityDef, type ErrorRule, type ExecutorOptions } from "../src/index.js";
+import { defaultNextAction, matchErrorRule, normalizeRules } from "../src/internal.js";
+import { SqliteStore } from "../src/sqlite.js";
 
 const sent: Array<{ url: string; method: string }> = [];
 let reply: (url: string, method: string) => Response = () => json(200, { ok: true });

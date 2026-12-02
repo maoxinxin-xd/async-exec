@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import {
-  CapabilityError, Executor, SqliteStore, createExecutor, envConfig, parseTemplateString, TemplateSyntaxError,
-  type CapabilityDef, type ExecutorOptions,
-} from "../src/index.js";
+import { CapabilityError, Executor, createExecutor, envConfig, TemplateSyntaxError, type CapabilityDef, type ExecutorOptions } from "../src/index.js";
+import { parseTemplateString } from "../src/internal.js";
+import { SqliteStore } from "../src/sqlite.js";
 import { seedream5Pro, DEFAULT_BASE_URL, IMAGES_PATH } from "../capabilities/image.seedream-5-pro/capability.js";
 
 const sent: Array<{ url: string; body: any; headers: any }> = [];

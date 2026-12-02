@@ -1,184 +1,278 @@
 # async-exec
 
-Schema 驱动的统一异步执行器（TypeScript，嵌入式；存储可换：SQLite 默认，也支持 PostgreSQL 与内存；有可在浏览器/插件沙箱里运行的可移植核心）。
-开发者用 Schema 声明能力；调用方传符合 Schema 的参数，**立即拿到一个 uuid taskId**；
-无论上游是同步还是异步，都在后台推进，通过 `get / wait / list / cancel` 查询。
+[![npm](https://img.shields.io/npm/v/@miragari/async-exec.svg)](https://www.npmjs.com/package/@miragari/async-exec)
+[![license](https://img.shields.io/npm/l/@miragari/async-exec.svg)](https://github.com/maoxinxin-xd/async-exec/blob/main/LICENSE)
+[![node](https://img.shields.io/node/v/@miragari/async-exec.svg)](https://nodejs.org)
 
-整体结构图见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)（分层、执行通道、一次任务的时序、任务状态、运行环境）。
+**Schema 驱动的统一异步执行器。** 用一份 JSON Schema 描述一个 API 能力；调用方传参后**立刻拿到 taskId**，
+不管上游是同步接口还是“提交 + 轮询”的异步接口，都由执行器在后台推进到终态，随时可查、可等、可取消。
+
+[English](https://github.com/maoxinxin-xd/async-exec/blob/main/README.en.md)
 
 ```ts
-import { createExecutor, SqliteStore, defineCapability, envSecrets } from "async-exec";
+const { taskId } = await executor.submit("image.generate", { prompt: "一只橘猫" }); // 立即返回
+const task = await executor.wait(taskId);                                           // succeeded / failed / unknown …
+```
 
-const gen = defineCapability({
+## 它解决什么
+
+接入生成类、长耗时、按次计费的 API 时，每个调用方都在重复写同一套东西：参数校验、提交、轮询、超时、重试、去重、
+进程重启后的恢复，以及“请求发出去了但不知道成没成功”时该怎么办。async-exec 把这些收进一个嵌入式的 TypeScript 库：
+
+- **能力用数据描述**：入参 / 出参是 JSON Schema，请求是模板，完成方式是 `sync` 或 `poll`。定义可以写成 JSON、YAML 或 TS。
+- **统一的任务模型**：所有能力都变成同样的异步任务，状态只有六种，错误都带“下一步该做什么”。
+- **不重复扣费**：结果不明的请求**绝不自动重发**，进入 `unknown` 等待对账；`clientRequestId` 让重复提交收敛到同一个任务。
+
+## 特性
+
+- 提交即返回 UUID v7 taskId；后台执行、持久化、崩溃恢复
+- 入参严格校验（未声明的字段一律拒绝）、缺省值补全、场景（一个能力多种用法，各自扁平的 Schema）
+- 只有“引用”的模板微语言：`{{input.x}}`、`{{secret.KEY}}`、`{{config.BASE_URL}}`、`{{remoteId}}`，注册时静态检查
+- 重试只发生在“确定没发出去”或接口声明幂等时；429 按 `Retry-After` 退避
+- 错误分类 + 能力自带的错误目录（给人和 Agent 的提示），`nextAction` 告诉调用方下一步
+- 对账：`resolve()` 给 `unknown` 任务一个有审计记录的结论
+- 存储可换：SQLite（默认）、PostgreSQL、内存；附带一致性测试，自己实现也能验证
+- 执行方式可换：内置 `http` 和 `cindy-media`（Cindy 插件宿主），可按 `Driver` 接口接入其他方式
+- 可移植核心：可在浏览器 / 插件沙箱里运行，支持禁止 `eval` 的环境（构建期预编译校验器）
+- 对 AI / Agent 友好：`describe()` 直接给出可作为工具参数的扁平 Schema、示例、规则与错误目录
+
+## 安装
+
+```bash
+npm install @miragari/async-exec better-sqlite3   # 用 SQLite 持久化（最常见）
+npm install @miragari/async-exec pg               # 用 PostgreSQL
+npm install @miragari/async-exec                  # 只用内存存储 / 浏览器 / 插件沙箱
+```
+
+需要 Node.js ≥ 20，仅提供 ESM。`better-sqlite3` 和 `pg` 都是按需安装的可选依赖。
+
+## 快速开始
+
+下面接入一个“提交 + 轮询”的异步接口：
+
+```ts
+import { createExecutor, defineCapability, envSecrets } from "@miragari/async-exec";
+import { SqliteStore } from "@miragari/async-exec/sqlite";
+
+const generate = defineCapability({
   id: "image.generate",
   input: {
     type: "object",
     required: ["prompt"],
     properties: {
-      prompt: { type: "string" },
-      tier: { enum: ["draft", "best"] },
-      quality: { enum: ["low", "high"], default: "low" },   // 缺省值
+      prompt: { type: "string", minLength: 1 },
+      quality: { enum: ["low", "high"], default: "low" }, // 缺省值会自动补上
     },
   },
-  intentMap: { tier: { draft: { quality: "low" }, best: { quality: "high" } } },
-  output: { type: "object", required: ["url"] },
-  http: {
-    submit: { method: "POST", url: "https://api.example.com/v1/images",
-              headers: { Authorization: "Bearer {{secret.EXAMPLE_KEY}}" },
-              body: { prompt: "{{input.prompt}}", quality: "{{input.quality}}" } },
-    poll:   { method: "GET", url: "https://api.example.com/v1/images/{{remoteId}}", intervalMs: 2000 },
-    cancel: { method: "DELETE", url: "https://api.example.com/v1/images/{{remoteId}}" },
+  output: { type: "object", required: ["url"], properties: { url: { type: "string" } } },
+  secrets: { EXAMPLE_KEY: { description: "example.com 的 API Key" } },
+  execution: {
+    driver: "http",
+    submit: {
+      method: "POST",
+      url: "https://api.example.com/v1/images",
+      headers: { Authorization: "Bearer {{secret.EXAMPLE_KEY}}" },
+      body: "{{input}}",
+    },
+    poll: {
+      method: "GET",
+      url: "https://api.example.com/v1/images/{{remoteId}}",
+      headers: { Authorization: "Bearer {{secret.EXAMPLE_KEY}}" },
+      intervalMs: 2000,
+    },
   },
   completion: {
-    mode: "poll",                       // 或 "sync"
+    mode: "poll",
     remoteId: "$.id",
     status: { path: "$.state", map: { queued: "running", running: "running", done: "succeeded", error: "failed" } },
-    result: "$.output", error: "$.message", progress: "$.progress",
+    result: "$.output",
+    error: "$.message",
   },
   policy: { idempotent: false, deadlineMs: 600_000, concurrency: 4 },
 });
 
-const ex = await createExecutor(
-  { store: new SqliteStore("./tasks.db"), secrets: envSecrets() },
-  [gen],
+const executor = await createExecutor(
+  { store: new SqliteStore("./tasks.db"), secrets: envSecrets() }, // 密钥从环境变量 EXAMPLE_KEY 读取
+  [generate],
 );
 
-const { taskId } = await ex.submit("image.generate", { prompt: "a cat", tier: "best" });
-const task = await ex.wait(taskId, { timeoutMs: 30_000 }); // 或自己轮询 ex.get(taskId)
+const { taskId } = await executor.submit("image.generate", { prompt: "一只橘猫" });
+const task = await executor.wait(taskId, { timeoutMs: 60_000 });
+
+if (task?.status === "succeeded") console.log(task.result);           // { url: "…" }
+else if (task?.error) console.log(task.error.code, task.error.nextAction, task.error.hint);
 ```
 
-## 状态
+上游是同步接口时，去掉 `poll`，把 `completion` 写成 `{ mode: "sync", result: "$" }` 即可——调用方的用法不变。
 
-`pending → running → succeeded | failed | unknown | cancelled`
+## 核心概念
 
-`unknown` = 提交请求可能已被上游接受但结果不明。**绝不自动重发**（生成类接口通常收费）。
+### 能力（Capability）与场景
 
-同步模式下请求在途时状态仍是 `pending`；用任务上的 `submitting`（已发出、在等上游）和 `startedAt` 区分“排队中”和“等上游”。
+一个能力 = 入参 Schema + 出参 Schema + 执行方式 + 完成方式 + 策略。能力定义是**开发者维护的纯数据**：
+结果要哪些字段、计费怎么标注（`x-billing` 等 `x-*` 字段原样保留）、规则说明与错误提示都由你决定，SDK 只守住执行与校验的边界。
 
-## 已定的行为
+一个能力常有几种用法（例如“文生图 / 图生图 / 图层拆分”），各自的必填、可选、禁用字段不同。
+SDK 不用 `allOf / if / then`，而是给每种用法一份**扁平 Schema**（场景），调用时写成 `能力id#场景`：
 
-| 主题 | 规则 |
+```ts
+await executor.submit("image.seedream-5-pro#layers", { prompt: "…", image: "https://…" });
+```
+
+### 任务生命周期
+
+```
+pending ──► running ──► succeeded
+   │           ├──────► failed
+   │           └──────► cancelled
+   ├──────────────────► succeeded / failed / cancelled   （同步接口、校验失败、取消）
+   └──────────────────► unknown ──resolve()──► succeeded / failed / running
+```
+
+| 状态 | 含义 |
 |---|---|
-| taskId | 纯 UUID v7（无前后缀，按时间有序）；`idempotencyKeyHeader` 可把它作为幂等键发给上游 |
-| 默认值 | 调用方 > 部署层 `defaults` > `intentMap` > Schema `default`；只补 `undefined`，显式 `null` 不补；任务里存补全后的入参 |
-| 校验 | Ajv，不做类型转换；**未声明 additionalProperties 的对象一律拒绝未知字段**（`allOf`/`$ref` 同层需自行声明）；失败也返回 taskId（`failed/VALIDATION`） |
-| 重试 | 只在“确定没发出去”（连接被拒/DNS）或 429 时重试；`idempotent: true` 才重试超时/5xx；其余结果不明→`unknown` |
-| `rejectOn5xx` | 上游保证 5xx=未接单时设为 true，非幂等接口也可重试 5xx |
-| 轮询 | 请求失败退避重试，连续失败超 `maxPollFailures` 才终止；未映射的远端状态 → `failed/RESULT_INVALID`（不会无限轮询） |
-| 取消 | 有 `http.cancel` 就调用，`remoteCancelled` 记录远端是否确认；pending 直接取消 |
-| 崩溃恢复 | 发请求前写 `submitting` 标记。重启：`running`→恢复轮询；`submitting`→幂等则同 taskId 重发，否则 `unknown`；`pending`→正常执行 |
-| 单实例 | 一个存储同一时间只能由一个执行器使用（多进程 / 多机共享同一个库**不支持**）；打开时独占，被占用抛 `StoreInUseError`。见 [docs/STORES.md](docs/STORES.md) |
-| 去重 | `clientRequestId` 按（能力, 场景）唯一；并发的重复提交收敛到同一个任务，只发一次请求 |
-| 配置 | `{{config.X}}`：声明在能力里，注册时校验；URL 插值里原样插入；每次请求时读取、不进快照 |
-| 密钥 | 经 `SecretProvider` 取用，不落库；`debug` 快照与 `result` 里出现的密钥明文会被打码为 `***` |
-| 版本 | 任务保存提交时的能力快照；同 id 同版本不同内容的重复注册会被拒绝 |
-| 并发 | 全局 `maxConcurrency`（默认 32）+ 每能力 `policy.concurrency` |
-| 保留 | 终态任务默认保留 30 天 |
+| `pending` | 排队中，或同步请求已发出、在等上游（`task.submitting === true`） |
+| `running` | 上游已接单，正在轮询 |
+| `succeeded` / `failed` / `cancelled` | 终态 |
+| `unknown` | **请求可能已被上游接受，但结果不明**（超时、非幂等接口的 5xx、进程在请求途中退出）。绝不自动重发 |
 
-## 模板与静态检查
+### 错误
 
-模板是一门**只有“引用”的微语言**：`{{input.x}}`（整串保留类型）、`"a-{{input.x}}"`（插值，URL 内自动编码）、
-`{{input.x?}}`（可选，缺失则省略该键）、`{{secret.NAME}}`、`{{config.NAME}}`（部署期配置，如 base URL）、`{{taskId}}`、`{{remoteId}}`（仅 poll/cancel）。
-条件、循环、过滤器、表达式一律拒绝；`{{= … }}` 预留给将来的声明式表达式层。完整规范见 [docs/TEMPLATE.md](docs/TEMPLATE.md)。
+每个失败任务都有 `task.error`：
 
-`register()` 会在注册时做静态检查，一次列出所有问题并给出精确位置：
-语法错误、引用了入参里没声明的字段、`{{remoteId}}` 用在提交请求里、非法 URL 前缀、非法提取路径、`intentMap` 不自洽
-都会**拒绝注册**；“可选字段没写 `?`”“声明了但没用到的入参”只给**警告**。
-返回值 `{ warnings, inputRefs, secrets, config }` 可用来检查 `SecretProvider` 与部署配置是否齐全。
+| 字段 | 说明 |
+|---|---|
+| `code` | `VALIDATION` `CONFIG` `AUTH` `RATE_LIMIT` `UPSTREAM_REJECTED` `UPSTREAM_ERROR` `REMOTE_TASK_FAILED` `RESULT_INVALID` `NETWORK` `TIMEOUT` `OUTCOME_UNKNOWN` … |
+| `nextAction` | `fix_input` / `retry` / `wait` / `ask_user` / `abort`：调用方（人或 Agent）下一步该做什么 |
+| `hint` / `rule` | 来自能力错误目录的说明（只做注释，不改变错误码与重试行为） |
+| `acceptedByUpstream` | `true` / `false` / `"unknown"`：上游是否可能已经接单（关系到是否扣费） |
 
-**部署期配置**：能力用 `config: { BASE_URL: { default, pattern, … } }` 声明，用 `{{config.BASE_URL}}` 引用；
-`createExecutor({ config, capabilityConfig })`（或 `config: envConfig("MYAPP_")`）按环境提供。优先级 能力专属 > 全局 > 默认值；
-缺失/类型/格式问题在**注册时**就拒绝；每次发请求时读取、不进任务快照。详见 [docs/TEMPLATE.md](docs/TEMPLATE.md)。
+参数不合法时也会返回 taskId，任务直接是 `failed / VALIDATION`，不会发出任何请求。
 
-响应字段提取只支持确定性路径子集（`$`、`.key`、`['key']`、`[0]`），不支持通配、递归、过滤。
+### 对账：`resolve()`
 
-## 素材钩子（可选）
+`unknown` 任务需要人或外部系统到上游核对后给出结论，并留下审计记录：
 
-`ExecutorOptions.artifacts`：`resolveInput`（提交前解析素材引用，不改写落库入参）、
-`materializeOutput`（提取结果后、校验 output 前归档）。Schema 里可用 `format: "artifact"` 标记素材字段。
+```ts
+await executor.resolve(taskId, { outcome: "succeeded", result: { url: "…" }, by: "ops", note: "控制台确认已出图" });
+await executor.resolve(taskId, { outcome: "failed", note: "上游无此请求，可安全重提" });
+await executor.resolve(taskId, { outcome: "track", remoteId: "job_123" }); // 接上远端任务，继续轮询
+```
 
-## v1 边界
-
-- 内置 driver：`http`（sync / poll）与 `cindy-media`（sync）；第三方可按 `Driver` 接口接入（名字以 `x-` 开头）。webhook 留到 v2。
-- 代码钩子（结果钩子 / 校验钩子）只作为最后手段，不可移植、不进 JSON 定义；声明式表达式层 `{{= … }}` 预留给将来。
-- **只支持单实例**：一个存储同一时间只能由一个执行器使用。这不是换一个 Store 能解决的——执行器启动时会接管存储里所有未完成的任务，
-  排队、并发上限、完成通知、取消信号都在进程内；横向扩展需要在执行器里加任务认领与租约，目前不做。原因与做法见 [docs/STORES.md](docs/STORES.md)。
-- `better-sqlite3` 是原生模块，打包进插件时需要带上对应平台的二进制；插件沙箱里用 `MemoryStore`。
-
-## 标准结构与边界
-
-能力定义是**开发者维护的纯数据**（`capability.json` / `.yaml`）。SDK 只维护最核心的东西并把边界守死：任务生命周期、请求执行与重试/幂等、
-入参严格校验、**错误分类**、密钥隔离、注册时的静态检查。边界之内的业务语义由开发者自己决定：任务结果里要什么字段
-（`completion.result` 映射，或最后手段的结果钩子）、计费怎么标注（`x-billing` 等 `x-*` 自定义字段，SDK 原样保留、不解释）、
-规则文字（`rules`，带 `enforcedBy`、验证日期与证据）、错误怎么向人/agent 解释（`errors` 错误目录，**只注释、不改行为**）。
-每个错误都带默认 `nextAction`（`fix_input` / `retry` / `wait` / `ask_user` / `abort`）。
-密钥必须先在 `secrets` 里声明（只有名字与说明），启动时 `await executor.verifySecrets()` 检查是否齐全（只报名字、不返回值）；
-执行方式写 `execution`：`driver` 可以是 `http`（`http` 是它的简写）、`cindy-media`（Cindy 插件宿主的媒体直调），或按 `Driver` 接口接入的第三方 `x-*`。
-结果不明（`unknown`）的任务**绝不自动重发**，出口是人/外部到上游核对后调用 `executor.resolve()`：确认成功（带结果）、确认没执行（可安全重提）、或接上远端任务继续轮询，并留下审计记录。
-元 Schema 在 [`schema/capability.schema.json`](schema/capability.schema.json)，编辑器可据此补全；`registerFile(executor, path)` / `registerDir(executor, dir)` 直接加载 JSON/YAML（Node 入口）。
-完整说明见 [docs/SCHEMA.md](docs/SCHEMA.md)。
-
-## 场景（Scenarios）
-
-一个能力常有几种用法（例如 5-pro：文生图 / 图层拆分 / 图生透明），各自的必填、可选、禁用字段不同。
-SDK 不用 `allOf / if / then`，而是让每种用法拥有自己的**扁平 Schema**：没声明的字段就不允许，`fixed` 字段由 SDK 自动合入，
-调用写成 `image.seedream-5-pro#layers`。定义仍是纯数据，报错能指出“这个字段在哪个场景可用”，
-`describe()` / `listCapabilities()` 直接给出可作为 LLM 工具参数的扁平 Schema。
-算术类约束用内置检查 `pixelArea`；极少数复杂逻辑可用代码钩子（最后手段，不可移植、必须附文字说明）。
-详见 [docs/SCENARIOS.md](docs/SCENARIOS.md)。
-
-## 能力 Schema
-
-`capabilities/` 下是真实能力的定义与验证记录，可作为写新能力的参照：一个能力一个目录，`capability.json` 是权威定义（纯数据，也可写 YAML），
-`CAPABILITY.md` 由定义生成，`fixtures/` 是真实响应固件。目前有 `image.seedream-5-pro`（http 直连网关；✅ 真实调用验证：文生图、图生图、图层拆分、RGBA）和 `image.seedream-5-pro.cindy-media`（经 Cindy 插件宿主；✅ 文生图、单图生图经验证插件真实生成，字段边界经不计费探针确认）。两者同源但各自独立维护。
-约定与新增流程见 [capabilities/README.md](capabilities/README.md)。
+`unknown` 任务在对账之前不会被过期清理。
 
 ## 存储
 
-| 存储 | 入口 | 持久化 |
-|---|---|---|
-| `SqliteStore`（默认） | `async-exec` | 文件 |
-| `PgStore` | `async-exec`（传入 `pg.Pool`，不强制依赖 `pg`） | PostgreSQL |
-| `MemoryStore` | `async-exec/core` | 否 |
+| 存储 | 入口 | 持久化 | 适用 |
+|---|---|---|---|
+| `SqliteStore` | `@miragari/async-exec/sqlite` | 文件（WAL） | 默认；单机服务、桌面应用 |
+| `PgStore` | `@miragari/async-exec/pg` | PostgreSQL | 已有 PG，或需要和业务数据放在一起 |
+| `MemoryStore` | `@miragari/async-exec` | 否 | 测试、浏览器 / 插件沙箱 |
 
-三者跑同一套一致性测试。自己实现 `Store`（如 MySQL、Redis）时用 `async-exec/testing` 的 `runStoreConformance()` 验证。
-详见 [docs/STORES.md](docs/STORES.md)。
+```ts
+import pg from "pg";
+import { PgStore } from "@miragari/async-exec/pg";
 
-## 在插件沙箱里运行
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+const store = await PgStore.open({ pool }); // 缺省表 public.async_exec_tasks，不存在则自动创建
+```
 
-`import … from "async-exec/core"` 不依赖 Node：用 `MemoryStore` 存任务；沙箱禁止 `eval` 时，用构建期生成的预编译校验器
-（`generateStandaloneValidators` + `precompiledEngine`），结果与运行时 Ajv 一致。
-[`apps/cindy-plugin/`](apps/cindy-plugin/) 是仓库里维护的 Cindy 插件应用（Seedream 5 Pro，经宿主媒体直调）。详见 [docs/SCHEMA.md](docs/SCHEMA.md#执行方式-execution-与-driver)。
+**只支持单实例**：一个存储同一时间只能由一个执行器使用（打开即独占，被占用时抛 `StoreInUseError`）。
+多个进程 / 多台机器共享同一个库做横向扩展目前不支持。自己实现存储（MySQL、Redis…）时，用
+`@miragari/async-exec/testing` 的 `runStoreConformance()` 验证。详见 [存储文档](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/STORES.md)。
 
-## 仓库结构
+## 执行方式（Driver）
 
-| 目录 | 内容 |
+`execution.driver` 决定请求怎么发出去：
+
+- `http`（缺省）：直接发 HTTP 请求，支持 `sync` / `poll`、取消、幂等键头
+- `cindy-media`：在 Cindy 插件里经宿主的媒体直调；网关、凭证、计费都由宿主管理
+- 自定义：实现 `Driver` 接口，名字以 `x-` 开头，经 `createExecutor({ drivers: [myDriver] })` 注册
+
+driver 只负责“发出去、拿回来、归类”，任务状态机、重试、对账、错误注释都由 SDK 统一处理。
+
+## 在浏览器 / 插件沙箱中使用
+
+```ts
+import { createExecutor, MemoryStore, setValidatorEngine, precompiledEngine } from "@miragari/async-exec/core";
+import { validators } from "./validators.generated.cjs"; // 构建期用 generateStandaloneValidators() 生成
+
+setValidatorEngine(precompiledEngine(validators)); // 禁止 eval 的环境（CSP）需要；否则可省略
+const executor = await createExecutor({ store: new MemoryStore() }, [capability]);
+```
+
+`/core` 入口不依赖任何 Node 模块。仓库里的 [Cindy 插件](https://github.com/maoxinxin-xd/async-exec/tree/main/apps/cindy-plugin) 是完整的实际例子。
+
+## 给 AI / Agent 用
+
+```ts
+const card = executor.describe("image.generate");
+// card.inputSchema：扁平、严格的 JSON Schema，可直接作为 LLM 工具参数
+// card.example / card.rules / card.errors / card.verified：示例、规则（谁保证、证据）、错误目录、验证状态
+```
+
+失败时 `error.nextAction` 和 `error.hint` 让 Agent 知道是改参数、等待、重试还是去问人；`unknown` 明确告诉它“不要重新提交”。
+
+## API 速览
+
+| 方法 | 说明 |
 |---|---|
-| `src/` | SDK 本体（npm 包 `async-exec`，发布时只带 `dist/`、`schema/`） |
-| `capabilities/` | 能力定义与验证记录（见上） |
-| `apps/cindy-plugin/` | Cindy 插件应用（npm workspace，私有，不发布） |
-| `docs/` | 规范、[存储](docs/STORES.md)与[架构图](docs/ARCHITECTURE.md) |
-| `schema/` | 能力定义的元 Schema |
+| `createExecutor(options, capabilities)` | 创建、注册并启动（含崩溃恢复） |
+| `executor.register(def)` | 注册能力，返回静态检查报告（警告、用到的密钥与配置） |
+| `executor.submit(address, params, { clientRequestId })` | 提交，立即返回 `{ taskId }` |
+| `executor.get(taskId)` / `executor.list(filter)` | 查询 |
+| `executor.wait(taskId, { timeoutMs })` | 等到终态或超时 |
+| `executor.cancel(taskId)` | 取消（能力定义了 cancel 时会通知上游） |
+| `executor.resolve(taskId, input)` | 给 `unknown` 任务对账 |
+| `executor.describe(address)` / `executor.listCapabilities()` | 能力说明卡 |
+| `executor.verifySecrets()` | 检查声明的密钥是否齐全（只报名字，不返回值） |
+| `executor.on("update", fn)` | 任务状态变化 |
+| `executor.stop()` | 停止后台工作（不改任务状态，下次启动按崩溃恢复处理） |
+
+常用 `createExecutor` 选项：`store`（必填）、`secrets`、`config`、`defaults`、`drivers`、`fetch`、`maxConcurrency`、`retentionMs`、`logger`。
+
+### 入口
+
+| 入口 | 内容 |
+|---|---|
+| `@miragari/async-exec` | Node 主入口：核心 API + 从文件加载能力（`registerDir` / `loadCapability`）+ 预编译校验器生成 |
+| `@miragari/async-exec/core` | 可移植核心（浏览器、插件沙箱） |
+| `@miragari/async-exec/sqlite` | `SqliteStore`（需要 `better-sqlite3`） |
+| `@miragari/async-exec/pg` | `PgStore`（需要 `pg` 或兼容的连接池） |
+| `@miragari/async-exec/testing` | Store 一致性测试（Node，基于 `node:test`） |
+| `@miragari/async-exec/capability.schema.json` | 能力定义的元 Schema（编辑器补全用） |
+
+## 文档
+
+- [能力定义规范](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/SCHEMA.md)：字段、规则、错误目录、密钥、driver、对账
+- [场景](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/SCENARIOS.md) · [模板语言](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/TEMPLATE.md) · [存储](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/STORES.md) · [架构](https://github.com/maoxinxin-xd/async-exec/blob/main/docs/ARCHITECTURE.md)
+- [真实能力示例](https://github.com/maoxinxin-xd/async-exec/tree/main/capabilities)：Seedream 5.0 pro 的两份定义（直连网关 / 经 Cindy 宿主），附验证记录
+- [更新日志](https://github.com/maoxinxin-xd/async-exec/blob/main/CHANGELOG.md)
+
+## 边界
+
+- **单实例**：见上文“存储”。
+- 完成方式只有 `sync` / `poll`；webhook 回调暂不支持。
+- 代码钩子（结果钩子 / 校验钩子）只作为最后手段，不可移植、不进 JSON 定义。
+- 0.x 阶段：公开 API 可能在次版本号变化，变化会写在更新日志里。
+
+## 安全
+
+- 密钥只通过 `SecretProvider`（如 `envSecrets()`）在发请求时取用，**不落库**；响应、调试快照与结果里出现的密钥明文会被打码。
+- 不要把密钥写进能力定义、测试或配置文件；能力里只声明密钥的名字和说明。
 
 ## 开发
 
-```
-npm test                 # SDK：394 个用例，使用本地 mock 厂商（test/mock-vendor.ts）与模拟宿主
-npm run test:pg          # PgStore：起一个临时 PostgreSQL 跑一致性测试，结束后删除（需要本机装有 PostgreSQL）
+```bash
+npm test                 # 单元与集成测试（本地 mock 上游）
+npm run test:pg          # 在临时 PostgreSQL 上测 PgStore（需要本机装有 PostgreSQL）
 npm run check:portable   # 可移植核心不得引入 Node 专属模块
+npm run test:apps        # 仓库内应用（Cindy 插件）的构建与测试
 npm run build
-
-npm run test:apps        # 各应用：构建 + 测试（含在禁止 eval 的环境里跑打包产物）
-npm run typecheck:apps
-npm run app:cindy:build  # 只构建 Cindy 插件 → apps/cindy-plugin/plugin/
 ```
 
-## 安全须知
-
-- **永远不要把密钥写进 Schema、测试或配置文件。** 密钥只通过 `SecretProvider`（如 `envSecrets()`）在发请求时取用，不会落库，响应与日志里出现的密钥明文也会被打码。
-- `scripts/live-*.ts` 会真实调用并产生费用，密钥通过环境变量传入：`CINDY_LLM_API_KEY=... npm run live:seedream-pro`。
-- 仓库里的 `capabilities/*/capability.json` 是示例/测试定义，默认 `BASE_URL` 指向作者测试用的网关，请用 `config` 覆盖成你自己的地址。
+仓库结构：`src/` SDK 本体 · `capabilities/` 能力定义与验证记录 · `apps/cindy-plugin/` Cindy 插件（不发布）· `docs/` 文档 · `schema/` 元 Schema。
 
 ## 许可证
 
-[MIT](LICENSE) © maoxinxin-xd
+[MIT](https://github.com/maoxinxin-xd/async-exec/blob/main/LICENSE) © maoxinxin-xd

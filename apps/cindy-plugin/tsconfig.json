@@ -5,8 +5,8 @@
     "noEmit": true,
     "resolveJsonModule": true,
     "paths": {
-      "async-exec": ["../../src/index.ts"],
-      "async-exec/core": ["../../src/core.ts"],
+      "@miragari/async-exec": ["../../src/index.ts"],
+      "@miragari/async-exec/core": ["../../src/core.ts"],
       "@capabilities/*": ["../../capabilities/*"]
     }
   },

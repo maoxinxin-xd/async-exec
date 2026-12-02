@@ -4,10 +4,9 @@ import Database from "better-sqlite3";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  CapabilityError, Executor, ScenarioError, CapabilityNotFoundError, SqliteStore, createExecutor, parseAddress, project, runChecks,
-  type CapabilityDef, type ExecutorOptions,
-} from "../src/index.js";
+import { CapabilityError, Executor, ScenarioError, CapabilityNotFoundError, createExecutor, type CapabilityDef, type ExecutorOptions } from "../src/index.js";
+import { parseAddress, project, runChecks } from "../src/internal.js";
+import { SqliteStore } from "../src/sqlite.js";
 
 const sent: Array<{ url: string; body: any }> = [];
 const fakeFetch: typeof fetch = async (url, init) => {

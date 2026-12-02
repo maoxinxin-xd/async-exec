@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createExecutor, SqliteStore, type CapabilityDef, type Executor, type ExecutorOptions } from "../src/index.js";
+import { createExecutor, type CapabilityDef, type Executor, type ExecutorOptions } from "../src/index.js";
+import { SqliteStore } from "../src/sqlite.js";
 
 export async function waitFor<T>(fn: () => Promise<T | undefined | false> | T | undefined | false, ms = 5000): Promise<T> {
   const end = Date.now() + ms;

@@ -27,7 +27,7 @@ npm run capabilities:check    # 只检查有没有漂移（测试里也有同样
 在代码里使用：
 
 ```ts
-import { createExecutor, registerDir, registerFile, envSecrets } from "async-exec";
+import { createExecutor, registerDir, registerFile, envSecrets } from "@miragari/async-exec";
 
 const ex = await createExecutor({ store, secrets: envSecrets() });
 registerDir(ex, "capabilities");             // 加载并注册每个目录里的 capability.json / .yaml（Node 入口才有）

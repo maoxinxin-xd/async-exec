@@ -70,7 +70,7 @@ export interface ExecutorOptions {
   drivers?: Driver[];
   /** 全局最大在途任务数，默认 32 */
   maxConcurrency?: number;
-  /** 终态任务保留时长，默认 30 天 */
+  /** 终态任务保留时长，默认 30 天。unknown 任务不参与清理，直到 resolve() 给出结论（之后从对账时间起算） */
   retentionMs?: number;
   logger?: Logger;
   now?: () => number;

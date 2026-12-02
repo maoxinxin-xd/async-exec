@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { createExecutor, defineCapability, MemoryStore, SqliteStore, StoreInUseError, type Store } from "../src/index.js";
+import { createExecutor, defineCapability, MemoryStore, StoreInUseError, type Store } from "../src/index.js";
+import { SqliteStore } from "../src/sqlite.js";
 import { runStoreConformance } from "../src/testing.js";
 
 runStoreConformance("MemoryStore", { create: () => new MemoryStore() });

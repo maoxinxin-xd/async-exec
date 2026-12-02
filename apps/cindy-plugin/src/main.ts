@@ -3,7 +3,7 @@
  *
  * 沙箱禁止动态代码（CSP 无 'unsafe-eval'），所以先换成构建期预编译的校验器，再创建执行器。
  */
-import { precompiledEngine, setValidatorEngine } from "async-exec/core";
+import { precompiledEngine, setValidatorEngine } from "@miragari/async-exec/core";
 // @ts-ignore 构建期生成的 CommonJS 模块（scripts/build.ts）
 import { validators } from "./validators.generated.cjs";
 import { createApp, ToolError } from "./app.js";

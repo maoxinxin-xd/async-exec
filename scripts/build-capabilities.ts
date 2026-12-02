@@ -10,7 +10,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { exportCapability, renderCapabilityMarkdown, renderMetaSchemaJson, type CapabilityDef } from "../src/index.js";
+import { exportCapability, renderCapabilityMarkdown, type CapabilityDef } from "../src/index.js";
+import { renderMetaSchemaJson } from "../src/internal.js";
 
 const check = process.argv.includes("--check");
 let drift = 0;

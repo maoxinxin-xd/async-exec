@@ -437,7 +437,7 @@ export interface ListFilter {
 }
 
 /**
- * 任务存储。内置 MemoryStore / SqliteStore / PgStore；自己实现时用 `async-exec/testing` 的
+ * 任务存储。内置 MemoryStore / SqliteStore / PgStore；自己实现时用 `@miragari/async-exec/testing` 的
  * `runStoreConformance()` 验证，下面每一条都有对应用例。
  *
  * **单实例**：一个存储同一时间只能由一个执行器使用。执行器启动时会接管存储里所有未完成的任务（崩溃恢复），
@@ -473,7 +473,10 @@ export interface Store {
   list(filter: ListFilter): MaybePromise<{ items: TaskRecord[]; nextCursor?: string }>;
   /** 按状态取全部（崩溃恢复用），按 createdAt 升序、同时间按 id 升序 */
   listByStatuses(statuses: TaskStatus[]): MaybePromise<TaskRecord[]>;
-  /** 删除 finishedAt 早于 ts 的任务，返回删除数；没有 finishedAt 的任务不删 */
+  /**
+   * 过期清理：删除 finishedAt 早于 ts 的任务，返回删除数。没有 finishedAt 的任务不删；
+   * **status 为 unknown 的任务不删**——它们在 resolve() 给出结论之前是对账依据（resolve 会把 finishedAt 更新为对账时间）。
+   */
   deleteFinishedBefore(ts: number): MaybePromise<number>;
   /** 释放资源与独占；重复调用无害 */
   close(): MaybePromise<void>;

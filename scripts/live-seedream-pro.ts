@@ -5,7 +5,8 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
-import { createExecutor, envConfig, envSecrets, loadCapability, SqliteStore, type Task } from "../src/index.js";
+import { createExecutor, envConfig, envSecrets, loadCapability, type Task } from "../src/index.js";
+import { SqliteStore } from "../src/sqlite.js";
 
 // ── 生成一张带透明通道的 PNG（透明底 + 实心红圆），作为 RGBA 场景的输入图 ──
 function crc32(buf: Buffer): number {

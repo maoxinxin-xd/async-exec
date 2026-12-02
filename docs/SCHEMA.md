@@ -212,15 +212,15 @@ driver 只负责“发出去、拿回来、归类”：任务状态机、重试�
 
 ### 在受限沙箱里运行（如 Cindy 插件）
 
-`async-exec/core` 是不依赖 Node 的可移植入口（`npm run check:portable` 会以浏览器平台打包验证）：没有 SQLite 与文件加载，
+`@miragari/async-exec/core` 是不依赖 Node 的可移植入口（`npm run check:portable` 会以浏览器平台打包验证）：没有 SQLite 与文件加载，
 用 `MemoryStore` 存任务。沙箱若禁止 `eval`（CSP 无 `unsafe-eval`），Ajv 无法运行时编译，改用构建期预编译的校验器：
 
 ```ts
 // 构建期（Node）
-import { generateStandaloneValidators } from "async-exec";
+import { generateStandaloneValidators } from "@miragari/async-exec";
 const { code } = generateStandaloneValidators([myCapability]);   // 写成一个 CJS 模块，随插件打包
 // 运行期（沙箱）
-import { setValidatorEngine, precompiledEngine } from "async-exec/core";
+import { setValidatorEngine, precompiledEngine } from "@miragari/async-exec/core";
 setValidatorEngine(precompiledEngine(validators));
 ```
 

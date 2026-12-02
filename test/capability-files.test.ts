@@ -5,10 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, it } from "node:test";
-import {
-  CapabilityError, Executor, SqliteStore, capabilityMetaSchema, checkEvidence, exportCapability, loadCapability, loadCapabilityDir,
-  parseCapability, registerDir, registerFile, renderCapabilityMarkdown, renderMetaSchemaJson, validateMeta, type CapabilityDef,
-} from "../src/index.js";
+import { CapabilityError, Executor, capabilityMetaSchema, checkEvidence, exportCapability, loadCapability, loadCapabilityDir, parseCapability, registerDir, registerFile, renderCapabilityMarkdown, validateMeta, type CapabilityDef } from "../src/index.js";
+import { renderMetaSchemaJson } from "../src/internal.js";
+import { SqliteStore } from "../src/sqlite.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const base = (over: Record<string, unknown> = {}): CapabilityDef =>

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, it } from "node:test";
-import { Executor, MemoryStore } from "async-exec/core";
+import { Executor, MemoryStore } from "@miragari/async-exec/core";
 import { ADDRESS, capability, createApp, MAX_WAIT_SECONDS, ToolError, view, type App } from "../src/app.js";
 import { buildManifest, PLUGIN_ID, PLUGIN_VERSION, toolDecls } from "../src/manifest.js";
 

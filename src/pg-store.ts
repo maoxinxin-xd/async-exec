@@ -247,7 +247,7 @@ export class PgStore implements Store {
   }
 
   async deleteFinishedBefore(ts: number): Promise<number> {
-    const r = await this.q(`DELETE FROM ${this.t} WHERE finished_at IS NOT NULL AND finished_at < $1`, [ts]);
+    const r = await this.q(`DELETE FROM ${this.t} WHERE finished_at IS NOT NULL AND finished_at < $1 AND status <> 'unknown'`, [ts]);
     return r.rowCount ?? 0;
   }
 

@@ -71,7 +71,7 @@ export class MemoryStore implements Store {
   deleteFinishedBefore(ts: number): number {
     let n = 0;
     for (const [id, r] of this.rows) {
-      if (r.finishedAt !== undefined && r.finishedAt < ts) {
+      if (r.finishedAt !== undefined && r.finishedAt < ts && r.status !== "unknown") {
         this.rows.delete(id);
         n++;
       }

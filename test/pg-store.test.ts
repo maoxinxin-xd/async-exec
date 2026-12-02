@@ -5,7 +5,8 @@
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import pg from "pg";
-import { createExecutor, defineCapability, PgStore, StoreInUseError } from "../src/index.js";
+import { createExecutor, defineCapability, StoreInUseError } from "../src/index.js";
+import { PgStore } from "../src/pg.js";
 import { runStoreConformance } from "../src/testing.js";
 
 const url = process.env.ASYNC_EXEC_PG_URL;

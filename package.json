@@ -1,7 +1,7 @@
 {
-  "name": "async-exec",
+  "name": "@miragari/async-exec",
   "version": "0.1.0",
-  "description": "Schema-driven unified async executor SDK: turn any HTTP API (sync or async) into persistent, queryable async tasks",
+  "description": "Schema 驱动的统一异步执行器：任何 API（同步或异步）提交即得 taskId，后台推进、可查询、可对账。Schema-driven async task executor SDK: submit to any API, get a taskId instantly, track it to completion.",
   "license": "MIT",
   "author": "maoxinxin-xd",
   "repository": {
@@ -15,17 +15,23 @@
   "keywords": [
     "async",
     "task",
+    "task-queue",
     "executor",
+    "long-running-operation",
+    "json-schema",
+    "capability",
     "sdk",
     "http",
-    "json-schema",
     "sqlite",
-    "typescript",
-    "long-running-operation"
+    "postgresql",
+    "ai",
+    "agent",
+    "llm-tools",
+    "typescript"
   ],
   "type": "module",
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -35,47 +41,74 @@
       "types": "./dist/core.d.ts",
       "default": "./dist/core.js"
     },
+    "./sqlite": {
+      "types": "./dist/sqlite.d.ts",
+      "default": "./dist/sqlite.js"
+    },
+    "./pg": {
+      "types": "./dist/pg.d.ts",
+      "default": "./dist/pg.js"
+    },
     "./testing": {
       "types": "./dist/testing.d.ts",
       "default": "./dist/testing.js"
-    }
+    },
+    "./capability.schema.json": "./schema/capability.schema.json",
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",
+    "!dist/**/*.tsbuildinfo",
     "schema",
     "README.md",
+    "README.en.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
+  "sideEffects": false,
   "engines": {
     "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "workspaces": [
     "apps/*"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
+    "build": "npm run clean && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
-    "live:seedream-pro": "tsx scripts/live-seedream-pro.ts",
-    "capabilities:build": "tsx scripts/build-capabilities.ts",
-    "capabilities:check": "tsx scripts/build-capabilities.ts --check",
-    "check:portable": "tsx scripts/check-portable.ts",
+    "test:pg": "tsx scripts/test-pg.ts",
     "test:apps": "npm run test --workspaces --if-present",
     "typecheck:apps": "npm run typecheck --workspaces --if-present",
     "app:cindy:build": "npm run build -w @async-exec/cindy-plugin",
-    "test:pg": "tsx scripts/test-pg.ts"
+    "check:portable": "tsx scripts/check-portable.ts",
+    "capabilities:build": "tsx scripts/build-capabilities.ts",
+    "capabilities:check": "tsx scripts/build-capabilities.ts --check",
+    "live:seedream-pro": "tsx scripts/live-seedream-pro.ts",
+    "prepublishOnly": "npm run typecheck && npm test && npm run check:portable && npm run capabilities:check && npm run build"
   },
   "dependencies": {
     "ajv": "^8.17.1",
     "ajv-formats": "^3.0.1",
-    "better-sqlite3": "^11.7.0",
     "jsonpath-plus": "^10.2.0",
     "yaml": "^2.9.1"
+  },
+  "peerDependencies": {
+    "better-sqlite3": ">=11.0.0"
+  },
+  "peerDependenciesMeta": {
+    "better-sqlite3": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.11",
     "@types/node": "^22.10.0",
     "@types/pg": "^8.23.1",
+    "better-sqlite3": "^11.7.0",
     "esbuild": "^0.25.12",
     "pg": "^8.23.1",
     "tsx": "^4.19.2",

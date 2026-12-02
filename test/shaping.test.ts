@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import { CapabilityError, Executor, SqliteStore, createExecutor, exportCapability, type CapabilityDef, type ExecutorOptions } from "../src/index.js";
+import { CapabilityError, Executor, createExecutor, exportCapability, type CapabilityDef, type ExecutorOptions } from "../src/index.js";
+import { SqliteStore } from "../src/sqlite.js";
 
 let body: unknown = { data: [{ url: "https://cdn.example/a.png" }], usage: { total_tokens: 4096 }, model: "m-1", noise: "x" };
 const json = (status: number, b: unknown) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });

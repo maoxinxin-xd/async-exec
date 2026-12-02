@@ -2,7 +2,7 @@
  * 插件清单（ghost.json）的唯一来源。构建脚本据此写出 plugin/ghost.json；
  * 测试会核对这里声明的工具与 app.ts 实现的工具一一对应。
  */
-import type { CapabilityCard } from "async-exec/core";
+import type { CapabilityCard } from "@miragari/async-exec/core";
 
 export const PLUGIN_ID = "async-exec-seedream";
 export const PLUGIN_VERSION = "0.2.0";

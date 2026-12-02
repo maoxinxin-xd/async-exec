@@ -3,7 +3,7 @@
  * 用例逐条对应 `Store` 接口注释里的契约（见 src/types.ts）。
  *
  * node:test：
- *   import { runStoreConformance } from "async-exec/testing";
+ *   import { runStoreConformance } from "@miragari/async-exec/testing";
  *   runStoreConformance("MyStore", { create: () => new MyStore(...), destroy: (s) => s.close() });
  *
  * 其他测试框架：遍历 `storeConformanceCases()`，每个用例给一个新建的空存储调用 `run(store)`。
@@ -293,14 +293,15 @@ export function storeConformanceCases(): StoreConformanceCase[] {
       },
     },
     {
-      name: "deleteFinishedBefore：只删 finishedAt 早于 ts 的任务，返回删除数",
+      name: "deleteFinishedBefore：只删 finishedAt 早于 ts 的任务，返回删除数；unknown 任务不删（等待对账）",
       async run(s) {
         await s.insert(sampleRecord("d-old", { status: "succeeded", finishedAt: BASE + 1 }));
         await s.insert(sampleRecord("d-edge", { status: "failed", finishedAt: BASE + 10 }));
         await s.insert(sampleRecord("d-new", { status: "cancelled", finishedAt: BASE + 20 }));
         await s.insert(sampleRecord("d-open", { status: "running" }));
+        await s.insert(sampleRecord("d-unknown", { status: "unknown", finishedAt: BASE + 1 }));
         assert.equal(await s.deleteFinishedBefore(BASE + 10), 1);
-        assert.deepEqual(ids(await s.listByStatuses(["succeeded", "failed", "cancelled", "running"])).sort(), ["d-edge", "d-new", "d-open"]);
+        assert.deepEqual(ids(await s.listByStatuses(["succeeded", "failed", "cancelled", "running", "unknown"])).sort(), ["d-edge", "d-new", "d-open", "d-unknown"]);
         assert.equal(await s.deleteFinishedBefore(BASE + 10), 0);
       },
     },

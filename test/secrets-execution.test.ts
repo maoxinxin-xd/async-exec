@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { Ajv } from "ajv";
 import { afterEach, describe, it } from "node:test";
-import { CapabilityError, Executor, SqliteStore, createExecutor, exportCapability, parseCapability, renderCapabilityMarkdown, renderMetaSchemaJson, type CapabilityDef, type ExecutorOptions } from "../src/index.js";
+import { CapabilityError, Executor, createExecutor, exportCapability, parseCapability, renderCapabilityMarkdown, type CapabilityDef, type ExecutorOptions } from "../src/index.js";
+import { renderMetaSchemaJson } from "../src/internal.js";
+import { SqliteStore } from "../src/sqlite.js";
 
 const sent: Array<{ url: string; method: string; headers: Record<string, string>; body: any }> = [];
 let reply: (url: string, method: string) => Response = () => json(200, { ok: true });

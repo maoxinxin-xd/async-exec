@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
-import { Executor, ResolveError, SqliteStore, createExecutor, type CapabilityDef, type ExecutorOptions, type Task } from "../src/index.js";
+import { Executor, ResolveError, createExecutor, type CapabilityDef, type ExecutorOptions, type Task } from "../src/index.js";
+import { SqliteStore } from "../src/sqlite.js";
 
 const sent: Array<{ url: string; method: string }> = [];
 let reply: (url: string, method: string) => Response = () => json(500, { e: 1 });
