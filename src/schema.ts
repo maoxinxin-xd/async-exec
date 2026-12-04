@@ -231,9 +231,9 @@ export function validateCapability(def: CapabilityDef, opts: { drivers?: DriverR
     if (!c.status || !c.status.path || !isPlainObject(c.status.map) || Object.keys(c.status.map).length === 0) {
       p.push("completion.status.{path,map} is required in poll mode");
     } else {
-      const ok = new Set(["running", "succeeded", "failed"]);
-      for (const [k, v] of Object.entries(c.status.map)) if (!ok.has(v)) p.push(`completion.status.map["${k}"] must be running|succeeded|failed`);
-      if (c.status.default !== undefined && !ok.has(c.status.default)) p.push("completion.status.default must be running|succeeded|failed");
+      const ok = new Set(["running", "succeeded", "failed", "unknown"]);
+      for (const [k, v] of Object.entries(c.status.map)) if (!ok.has(v)) p.push(`completion.status.map["${k}"] must be running|succeeded|failed|unknown`);
+      if (c.status.default !== undefined && !ok.has(c.status.default)) p.push("completion.status.default must be running|succeeded|failed|unknown");
     }
   }
   // driver 自己校验 execution 段（字段形状、是否支持该完成模式等）

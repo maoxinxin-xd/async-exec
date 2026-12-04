@@ -4,7 +4,7 @@
  */
 
 // 执行器
-export { Executor, createExecutor, envSecrets, envConfig, type ExecutorOptions } from "./executor.js";
+export { Executor, createExecutor, composeArtifactHooks, envSecrets, envConfig, type ExecutorOptions } from "./executor.js";
 export { MemoryStore } from "./memory-store.js";
 
 // 能力定义

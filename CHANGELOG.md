@@ -2,6 +2,13 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/)，版本号遵循 [SemVer](https://semver.org/)（0.x 阶段次版本号可能包含不兼容变更）。
 
+## [0.4.0] — 2026-12-04
+
+### 新增 / Added
+
+- **可组合素材/文件插件管道**：`ExecutorOptions.artifacts` 支持 `ArtifactHooks | ArtifactHooks[]`，新增并导出 `composeArtifactHooks()` 组合函数与完整 `ArtifactHookContext`（含 `taskId`、`capabilityId`、`scenario`、`driver`、`config`、`signal`），开发者可在提交前实时解析输入引用（不污染落库快照）及提取结果后统一归档输出。
+- **轮询原生 `unknown` 终态透传**：`CompletionDef.status.map` 与 `default` 支持映射为 `"unknown"`（新增类型 `PollMappedStatus`），轮询阶段遇到远端/嵌套执行器上报结果不明时直接落入原生 `Task.status === "unknown"`（`code: "OUTCOME_UNKNOWN"`）并保留错误目录注释，与防双扣红线完全一致。
+
 ## 0.3.0 — 只保留通用 SDK / SDK only
 
 SDK 不再包含任何领域内容。能力定义、Cindy 宿主 driver 和插件拆到独立的仓库，各自发版：

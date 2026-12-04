@@ -104,7 +104,7 @@ SDK 只内置 http。其他执行方式（宿主通道、gRPC、CLI…）由**�
 | `mode` | `sync`：提交的响应就是结果。`poll`：提交拿到远端 id，之后轮询到终态 |
 | `remoteId` | poll 必填：从**提交响应**取远端任务 id 的路径，如 `$.id` |
 | `status.path` | poll 必填：从**轮询响应**取状态的路径 |
-| `status.map` | poll 必填：上游状态值 → `running` / `succeeded` / `failed`。**把上游所有可能的状态都列出来** |
+| `status.map` | poll 必填：上游状态值 → `running` / `succeeded` / `failed` / `unknown`。**把上游所有可能的状态都列出来** |
 | `status.default` | map 里没有的值按什么处理。缺省：失败为 `RESULT_INVALID`（不会无限轮询）。只有确认上游会出现无法枚举的中间状态时才写 `running` |
 | `result` | 结果取哪里：路径（如 `$.data`），或字段映射 `{ "url": "$.data[0].url", "provider": { "const": "x" } }`。缺省取整个响应体。映射里路径不存在的字段会被省略 |
 | `error` | 远端失败时取错误信息的路径 |

@@ -23,6 +23,7 @@ import { addressOf, parseAddress, project, runChecks, scenarioNames } from "./sc
 import type { TemplateContext } from "./template.js";
 import {
   isTerminal,
+  type ArtifactHookContext,
   type ArtifactHooks,
   type CapabilityCard,
   type CapabilityDef,
@@ -62,7 +63,12 @@ export interface ExecutorOptions {
   config?: Record<string, ConfigValue>;
   /** 按能力 id 覆盖的配置 */
   capabilityConfig?: Record<string, Record<string, ConfigValue>>;
-  artifacts?: ArtifactHooks;
+  /**
+   * 素材/文件转换插件（单个或按顺序执行的插件链）：
+   * - resolveInput：提交前将输入引用实时转换为上游可用形式（不污染落库快照）
+   * - materializeOutput：结果提取后、校验前将产物归档/规范化
+   */
+  artifacts?: ArtifactHooks | ArtifactHooks[];
   /**
    * 额外的执行方式（driver）。内置只有 http；其他 driver 必须以 x- 命名；与内置同名会替换内置实现（例如测试注入）。
    * 能力定义里 `execution.driver` 指名使用哪一个。
@@ -97,6 +103,37 @@ export const envSecrets =
   (prefix = ""): SecretProvider =>
   (name) =>
     (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env[`${prefix}${name}`];
+
+/** 将多个 ArtifactHooks 按顺序组合成一条管道；未定义或无对应钩子的项自动跳过。 */
+export function composeArtifactHooks(...list: Array<ArtifactHooks | undefined>): ArtifactHooks {
+  const active = list.filter((h): h is ArtifactHooks => Boolean(h));
+  const inputHooks = active.filter((h) => typeof h.resolveInput === "function");
+  const outputHooks = active.filter((h) => typeof h.materializeOutput === "function");
+  return {
+    ...(inputHooks.length
+      ? {
+          async resolveInput(input: any, ctx: ArtifactHookContext) {
+            let current = input;
+            for (const h of inputHooks) {
+              current = await h.resolveInput!(current, ctx);
+            }
+            return current;
+          },
+        }
+      : {}),
+    ...(outputHooks.length
+      ? {
+          async materializeOutput(result: any, ctx: ArtifactHookContext) {
+            let current = result;
+            for (const h of outputHooks) {
+              current = await h.materializeOutput!(current, ctx);
+            }
+            return current;
+          },
+        }
+      : {}),
+  };
+}
 
 const mkErr = taskError;
 
@@ -168,7 +205,7 @@ export class Executor extends Emitter {
     }
     this.drivers = reg;
     this.defaults = opts.defaults ?? {};
-    this.artifacts = opts.artifacts ?? {};
+    this.artifacts = Array.isArray(opts.artifacts) ? composeArtifactHooks(...opts.artifacts) : (opts.artifacts ?? {});
     this.config = opts.config ?? {};
     this.capabilityConfig = opts.capabilityConfig ?? {};
     this.maxConcurrency = opts.maxConcurrency ?? 32;
@@ -725,6 +762,18 @@ export class Executor extends Emitter {
     };
   }
 
+  private artifactCtx(rec: TaskRecord, def: CapabilityDef, signal?: AbortSignal): ArtifactHookContext {
+    const { values } = this.resolveConfig(def);
+    return {
+      taskId: rec.id,
+      capabilityId: rec.capabilityId,
+      ...(rec.scenario !== undefined ? { scenario: rec.scenario } : {}),
+      driver: execOf(def).driver,
+      config: Object.freeze({ ...values }),
+      ...(signal ? { signal } : {}),
+    };
+  }
+
   private async attemptSubmit(
     rec: TaskRecord,
     def: CapabilityDef,
@@ -735,7 +784,7 @@ export class Executor extends Emitter {
     let input: unknown = rec.input;
     if (this.artifacts.resolveInput) {
       try {
-        input = await this.artifacts.resolveInput(clone(rec.input), { taskId: rec.id, capabilityId: rec.capabilityId });
+        input = await this.artifacts.resolveInput(clone(rec.input), this.artifactCtx(rec, def, signal));
       } catch (e) {
         return { kind: "fatal", error: mkErr("ARTIFACT_ERROR", `resolveInput failed: ${(e as Error).message}`, false) };
       }
@@ -915,6 +964,16 @@ export class Executor extends Emitter {
       this.schedulePoll(id, this.pollDelay(def, count));
     } else if (mapped === "succeeded") {
       await this.completeWithBody(rec, def, res.json, debug, used);
+    } else if (mapped === "unknown") {
+      const msg = def.completion.error ? extract(res.json, def.completion.error) : undefined;
+      await this.finish(id, "unknown", {
+        debug,
+        error: annotate(
+          mkErr("OUTCOME_UNKNOWN", msg !== undefined ? String(msg) : `Remote task reported unknown status "${String(rawStatus)}"`, "unknown"),
+          def.errors,
+          { scenario: rec.scenario, status: s, text: redact(res.text, used), json: res.json },
+        ),
+      }, ["running"]);
     } else {
       const msg = def.completion.error ? extract(res.json, def.completion.error) : undefined;
       await this.finish(id, "failed", {
@@ -981,7 +1040,7 @@ export class Executor extends Emitter {
     result = redactDeep(result, used); // 上游若把密钥回显进结果，落库前打码
     if (this.artifacts.materializeOutput) {
       try {
-        result = await this.artifacts.materializeOutput(result, { taskId: rec.id, capabilityId: rec.capabilityId });
+        result = await this.artifacts.materializeOutput(result, this.artifactCtx(rec, def, this.controllers.get(rec.id)?.signal));
       } catch (e) {
         await this.finish(rec.id, "failed", {
           debug,

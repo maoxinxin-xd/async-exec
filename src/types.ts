@@ -125,6 +125,8 @@ export interface PollDef extends HttpRequestDef {
   maxIntervalMs?: number; // 默认 15000
 }
 
+export type PollMappedStatus = "running" | "succeeded" | "failed" | "unknown";
+
 export interface CompletionDef {
   mode: "sync" | "poll";
   /** poll：从提交响应里取远端 id（JSONPath） */
@@ -132,9 +134,9 @@ export interface CompletionDef {
   /** poll：从轮询响应里取状态并映射到统一状态 */
   status?: {
     path: string;
-    map: Record<string, "running" | "succeeded" | "failed">;
+    map: Record<string, PollMappedStatus>;
     /** 遇到 map 里没有的值时的处理；缺省则判 RESULT_INVALID */
-    default?: "running" | "succeeded" | "failed";
+    default?: PollMappedStatus;
   };
   /** 结果提取路径，或字段映射；缺省取整个响应体 */
   result?: string | ResultMap;
@@ -487,11 +489,23 @@ export interface Store {
 
 export type SecretProvider = (name: string) => MaybePromise<string | undefined>;
 
+export interface ArtifactHookContext {
+  taskId: string;
+  capabilityId: string;
+  scenario?: string;
+  /** 目标能力使用的执行驱动名（如 "http" / "x-mivo" / "x-workflow"） */
+  driver: string;
+  /** 按能力声明解析出的部署期配置快照（不含密钥） */
+  config: Readonly<Record<string, ConfigValue>>;
+  /** 当前提交/轮询阶段的取消信号（如有） */
+  signal?: AbortSignal;
+}
+
 export interface ArtifactHooks {
   /** 提交前把入参里的素材引用解析成上游可用的形式。不改写落库的 input。 */
-  resolveInput?(input: any, ctx: { taskId: string; capabilityId: string }): MaybePromise<any>;
+  resolveInput?(input: any, ctx: ArtifactHookContext): MaybePromise<any>;
   /** 提取结果后、校验 output 前，把结果里的素材归档/转存。 */
-  materializeOutput?(result: any, ctx: { taskId: string; capabilityId: string }): MaybePromise<any>;
+  materializeOutput?(result: any, ctx: ArtifactHookContext): MaybePromise<any>;
 }
 
 export interface LogEvent {

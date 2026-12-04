@@ -103,8 +103,8 @@ export const capabilityMetaSchema = {
           additionalProperties: false,
           properties: {
             path,
-            map: { type: "object", additionalProperties: { enum: ["running", "succeeded", "failed"] } },
-            default: { enum: ["running", "succeeded", "failed"] },
+            map: { type: "object", additionalProperties: { enum: ["running", "succeeded", "failed", "unknown"] } },
+            default: { enum: ["running", "succeeded", "failed", "unknown"] },
           },
         },
         result: {

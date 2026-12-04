@@ -334,7 +334,8 @@
                 "enum": [
                   "running",
                   "succeeded",
-                  "failed"
+                  "failed",
+                  "unknown"
                 ]
               }
             },
@@ -342,7 +343,8 @@
               "enum": [
                 "running",
                 "succeeded",
-                "failed"
+                "failed",
+                "unknown"
               ]
             }
           }
