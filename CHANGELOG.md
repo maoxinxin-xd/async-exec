@@ -2,6 +2,12 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/)，版本号遵循 [SemVer](https://semver.org/)（0.x 阶段次版本号可能包含不兼容变更）。
 
+## [0.5.1] — 2026-12-07
+
+### 修复 / Fixed
+
+- 修复 `Executor.pollDelay()` 因退避/抖动系数产生浮点毫秒时间戳，在 PostgreSQL `PgStore` 写入 `next_poll_at bigint` 列时触发 `invalid input syntax for type bigint` 的问题；同步在 `PgStore.enc()` 对 `int` / `bigint` 列增加 `Math.round()` 兜底防御，并补齐真库 PostgreSQL 多轮 stateless 轮询回归测试。
+
 ## [0.5.0] — 2026-12-07
 
 ### 新增 / Added

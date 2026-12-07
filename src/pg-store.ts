@@ -60,6 +60,7 @@ const SELECT_COLS = ["id", ...FIELDS.map(([, col, kind]) => (kind === "json" ? `
 function enc(v: unknown, kind: Kind): unknown {
   if (v === undefined) return null; // SQL NULL = 没有这个字段
   if (kind === "json") return JSON.stringify(v); // JSON 的 null 存成 json 'null'，读回来仍是 null
+  if ((kind === "bigint" || kind === "int") && typeof v === "number") return Math.round(v);
   return v;
 }
 

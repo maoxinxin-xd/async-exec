@@ -206,5 +206,46 @@ if (!url) {
         ex2.stop();
       }
       }));
+
+    it("stateless 多轮 poll（含小数 jitter/backoff）正确写入 BIGINT next_poll_at 并完成", () =>
+      withTable(async (table, track) => {
+      const pollCap = defineCapability({
+        id: "t.pg-poll",
+        version: "1",
+        input: { type: "object", properties: { p: { type: "string" } } },
+        http: {
+          submit: { method: "POST", url: "https://x.test/jobs", body: { p: "{{input.p}}" } },
+          poll: { method: "GET", url: "https://x.test/jobs/{{remoteId}}", intervalMs: 15, backoff: 1.25, maxIntervalMs: 100 },
+        },
+        completion: {
+          mode: "poll",
+          remoteId: "$.id",
+          status: { path: "$.status", map: { running: "running", done: "succeeded" } },
+          result: "$.out",
+        },
+      });
+      let polls = 0;
+      const fetch: typeof globalThis.fetch = async (u) => {
+        if (String(u).endsWith("/jobs")) {
+          return new Response(JSON.stringify({ id: "rm-1" }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        polls++;
+        return new Response(JSON.stringify(polls < 3 ? { status: "running" } : { status: "done", out: "ok" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      };
+      const s = track(await PgStore.open({ pool, table, exclusive: false }));
+      const ex = await createExecutor({ store: s, mode: "stateless", fetch }, [pollCap]);
+      const submitted = await ex.submitNow("t.pg-poll", { p: "hi" });
+      assert.equal(submitted.status, "running");
+      const p1 = await ex.pollOnce(submitted.id, { force: true });
+      assert.equal(p1?.status, "running");
+      const p2 = await ex.pollOnce(submitted.id, { force: true });
+      assert.equal(p2?.status, "running");
+      const p3 = await ex.pollOnce(submitted.id, { force: true });
+      assert.equal(p3?.status, "succeeded");
+      assert.equal(p3?.result, "ok");
+      }));
   });
 }

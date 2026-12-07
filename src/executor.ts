@@ -1125,7 +1125,7 @@ export class Executor extends Emitter {
   private pollDelay(def: CapabilityDef, pollCount: number): number {
     const p = this.pollTiming(def);
     const base = Math.min(p.maxIntervalMs, p.intervalMs * p.backoff ** pollCount);
-    return Math.max(1, base * (0.9 + this.random() * 0.2));
+    return Math.max(1, Math.round(base * (0.9 + this.random() * 0.2)));
   }
 
   private async pollTask(
