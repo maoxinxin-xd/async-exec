@@ -2,6 +2,20 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/)，版本号遵循 [SemVer](https://semver.org/)（0.x 阶段次版本号可能包含不兼容变更）。
 
+## [0.6.0] — 2026-12-07
+
+### 新增 / Added
+
+- **HTTP 传输层扩展钩子（不破坏标准 `fetch` 签名）**：
+  - `HttpDriverOptions` 与 `ExecutorOptions` 新增 `resolveFetch?: HttpFetchResolver`（按 `scope` / `capabilityId` / `phase` 动态切换代理或自定义 `fetch`）、`transformRequest?: HttpRequestTransformer`（用于渠道适配：`baseUrl`、鉴权方式、请求头、模型 ID / body 映射，执行顺序严格位于 `validateUrl` SSRF 校验之前）、`transformResponse?: HttpResponseTransformer`（响应清洗与兼容转换）。
+  - 导出类型 `HttpHookContext`、`HttpFetchResolver`、`HttpRequestTransformer`、`HttpResponseTransformer`。
+  - `DriverContext` 新增 `capabilityId: string`。
+- **执行器全生命周期钩子 `ExecutorHooks`**：
+  - `ExecutorOptions` 新增 `hooks?: ExecutorHooks | ExecutorHooks[]`，并导出组合器 `composeExecutorHooks()` 及类型 `BeforeSubmitContext`、`BeforeSubmitDecision`、`AttemptResultContext`、`AfterTerminalContext`、`ExecutorHooks`。
+  - `beforeSubmit`：在 `idempotencyKey` 去重命中之后、入参校验之前执行；支持 `scopePatch`、`input` 改写或 `reject`（抛出新增的 `SubmitRejectedError`，携带 `code`、`httpStatus`、`retryAfterMs`、`details`），去重命中时不重复触发。
+  - `onAttemptResult`：在 `submit` / `poll` 每次尝试完成后回调，便于记录渠道延迟、状态码与熔断指标（异常自动隔离）。
+  - `afterTerminal`：在任务落入 `succeeded` / `failed` / `cancelled` / `unknown`（含 `resolve()` 人工终态与校验失败终态）后回调，适用于计费结算、Webhook 推送与审计日志（异常自动隔离）。
+
 ## [0.5.1] — 2026-12-07
 
 ### 修复 / Fixed

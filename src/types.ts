@@ -546,6 +546,65 @@ export interface ArtifactHooks {
   materializeOutput?(result: any, ctx: ArtifactHookContext): MaybePromise<any>;
 }
 
+/** `ExecutorHooks.beforeSubmit` 上下文 */
+export interface BeforeSubmitContext {
+  address: string;
+  capabilityId: string;
+  scenario?: string;
+  input: unknown;
+  scope?: TaskScope;
+  clientRequestId?: string;
+  /** true 表示来自 submitNow()，false 表示来自 submit() */
+  immediate: boolean;
+}
+
+/** `ExecutorHooks.beforeSubmit` 返回决策 */
+export type BeforeSubmitDecision =
+  | {
+      /** 合并写入任务 `scope` 并持久化（如动态选定并锁定上游 `channelId`，保证 submit/poll/cancel 粘性路由） */
+      scopePatch?: TaskScope;
+      /** 覆盖或微调入参（校验与落库前生效） */
+      input?: unknown;
+    }
+  | {
+      /** 显式拒绝本次提交：不落库、不调用上游，抛出 `SubmitRejectedError` */
+      reject: {
+        code: ErrorCode | (string & {});
+        message: string;
+        httpStatus?: number;
+        retryAfterMs?: number;
+        details?: unknown;
+      };
+    };
+
+/** `ExecutorHooks.onAttemptResult` 上下文（每次 submit / poll 远端尝试结束后触发） */
+export interface AttemptResultContext {
+  phase: "submit" | "poll";
+  taskId: string;
+  capabilityId: string;
+  scenario?: string;
+  scope?: TaskScope;
+  attempt: number;
+  durationMs: number;
+  outcome: "accepted" | "reply" | "rejected" | "transient" | "ambiguous" | "fatal" | "aborted";
+  httpStatus?: number;
+  error?: TaskError;
+  retryAfterMs?: number;
+}
+
+/** `ExecutorHooks.afterTerminal` 上下文（任务原子进入终态或 resolve 结单后触发一次） */
+export interface AfterTerminalContext {
+  task: Task;
+  reason: "finish" | "cancel" | "resolve" | "validation_failed";
+}
+
+/** 可组合的任务生命周期插件钩子（限流、渠道选择、计费结算、渠道熔断、Webhook、可观测指标） */
+export interface ExecutorHooks {
+  beforeSubmit?(ctx: BeforeSubmitContext): MaybePromise<BeforeSubmitDecision | void>;
+  onAttemptResult?(ctx: AttemptResultContext): MaybePromise<void>;
+  afterTerminal?(ctx: AfterTerminalContext): MaybePromise<void>;
+}
+
 export interface LogEvent {
   level: "debug" | "info" | "warn" | "error";
   msg: string;

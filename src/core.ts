@@ -8,6 +8,7 @@ export {
   Executor,
   createExecutor,
   composeArtifactHooks,
+  composeExecutorHooks,
   envSecrets,
   envConfig,
   type ExecutorMode,
@@ -41,6 +42,7 @@ export {
   SecretNotFoundError,
   ClientRequestConflictError,
   StoreInUseError,
+  SubmitRejectedError,
 } from "./errors.js";
 
 // 执行方式（driver）
@@ -57,7 +59,16 @@ export {
   type PollResult,
   type PollTiming,
 } from "./driver.js";
-export { httpDriver, type HttpDriverOptions, type UrlValidator } from "./drivers/http.js";
+export {
+  httpDriver,
+  type HttpDriverOptions,
+  type HttpFetchResolver,
+  type HttpHookContext,
+  type HttpRequestTransformer,
+  type HttpResponseTransformer,
+  type UrlValidator,
+} from "./drivers/http.js";
+export type { BuiltRequest, HttpResult } from "./http.js";
 // 给 driver 作者：按 SDK 的模板语义渲染 execution 里的模板（ctx 用 DriverContext.template）
 export { render as renderTemplate, type TemplateContext } from "./template.js";
 

@@ -75,3 +75,29 @@ export class StoreInUseError extends Error {
     this.name = "StoreInUseError";
   }
 }
+
+/**
+ * 由 `ExecutorHooks.beforeSubmit` 显式拒绝本次提交（如租户限流、渠道全满、余额不足、策略拦截）。
+ * 此时任务未落库、未调用上游、零扣费。
+ */
+export class SubmitRejectedError extends Error {
+  public readonly code: string;
+  public readonly httpStatus?: number;
+  public readonly retryAfterMs?: number;
+  public readonly details?: unknown;
+
+  constructor(opts: {
+    code: string;
+    message: string;
+    httpStatus?: number;
+    retryAfterMs?: number;
+    details?: unknown;
+  }) {
+    super(opts.message);
+    this.name = "SubmitRejectedError";
+    this.code = opts.code;
+    this.httpStatus = opts.httpStatus;
+    this.retryAfterMs = opts.retryAfterMs;
+    this.details = opts.details;
+  }
+}

@@ -2,10 +2,10 @@ import { annotate, defaultNextAction, normalizeRules, type MatchCtx } from "./ca
 import { execOf } from "./execution.js";
 import { Emitter } from "./emitter.js";
 import type { CapabilityReport } from "./analyze.js";
-import { CapabilityError, CapabilityNotFoundError, ClientRequestConflictError, ResolveError, ScenarioError, SecretNotFoundError, StoreInUseError, TemplateError } from "./errors.js";
+import { CapabilityError, CapabilityNotFoundError, ClientRequestConflictError, ResolveError, ScenarioError, SecretNotFoundError, StoreInUseError, SubmitRejectedError, TemplateError } from "./errors.js";
 import { DEFAULT_POLL_TIMING, taskError, type Driver, type DriverContext, type DriverRegistry, type DriverReply, type PollResult, type SubmitResult } from "./driver.js";
 import { builtinDrivers } from "./drivers/index.js";
-import type { UrlValidator } from "./drivers/http.js";
+import type { HttpFetchResolver, HttpRequestTransformer, HttpResponseTransformer, UrlValidator } from "./drivers/http.js";
 import { debugSnapshot } from "./http.js";
 import {
   capabilityVersion,
@@ -24,13 +24,18 @@ import { addressOf, parseAddress, project, runChecks, scenarioNames } from "./sc
 import type { TemplateContext } from "./template.js";
 import {
   isTerminal,
+  type AfterTerminalContext,
   type ArtifactHookContext,
   type ArtifactHooks,
+  type AttemptResultContext,
+  type BeforeSubmitContext,
+  type BeforeSubmitDecision,
   type CapabilityCard,
   type CapabilityDef,
   type ConfigProvider,
   type ConfigValue,
   type ErrorCode,
+  type ExecutorHooks,
   type ListFilter,
   type Logger,
   type ResolveContext,
@@ -91,8 +96,16 @@ export interface ExecutorOptions {
   /** 动态部署期配置提供者（按任务 scope / capabilityId 实时返回如 BASE_URL），优先级最高：configProvider > capabilityConfig > config > Schema default */
   configProvider?: ConfigProvider;
   fetch?: typeof fetch;
-  /** 出站 HTTP URL 安全校验钩子（透传给内置 httpDriver，可用于防 SSRF） */
+  /** 按请求上下文动态选择 fetch（优先于静态 fetch，可用于按渠道切换香港代理 ProxyAgent 或连接池） */
+  resolveFetch?: HttpFetchResolver;
+  /** 出站 HTTP URL 安全校验钩子（透传给内置 httpDriver，可用于防 SSRF；在 transformRequest 之后执行） */
   validateUrl?: UrlValidator;
+  /** 出站 HTTP 请求改写钩子（透传给内置 httpDriver，可用于模型 ID 映射、Auth 方式转换、动态签名等） */
+  transformRequest?: HttpRequestTransformer;
+  /** 上游 HTTP 响应改写钩子（透传给内置 httpDriver，可用于剥离自定义信封或归一化非标准响应） */
+  transformResponse?: HttpResponseTransformer;
+  /** 任务级生命周期插件钩子（单个或按顺序执行的链）：beforeSubmit / onAttemptResult / afterTerminal */
+  hooks?: ExecutorHooks | ExecutorHooks[];
   /**
    * 部署层默认值（键为能力 id，或 `id#场景` 仅对该场景生效，后者优先）：优先级低于调用方、高于 intentMap 与 Schema default。
    * 只补该场景可见的字段，其余静默忽略（不会因此破坏其他场景）。
@@ -183,6 +196,66 @@ export function composeArtifactHooks(...list: Array<ArtifactHooks | undefined>):
   };
 }
 
+/** 将多个 ExecutorHooks 按顺序组合成一条管道；beforeSubmit 顺序合并 scopePatch/input 并在 reject 时立即短路。 */
+export function composeExecutorHooks(...list: Array<ExecutorHooks | undefined>): ExecutorHooks {
+  const active = list.filter((h): h is ExecutorHooks => Boolean(h));
+  const beforeHooks = active.filter((h) => typeof h.beforeSubmit === "function");
+  const attemptHooks = active.filter((h) => typeof h.onAttemptResult === "function");
+  const terminalHooks = active.filter((h) => typeof h.afterTerminal === "function");
+  return {
+    ...(beforeHooks.length
+      ? {
+          async beforeSubmit(ctx: BeforeSubmitContext): Promise<BeforeSubmitDecision | void> {
+            let currentScope = ctx.scope ? { ...ctx.scope } : undefined;
+            let currentInput = ctx.input;
+            let mergedPatch: TaskScope | undefined;
+            let inputChanged = false;
+            for (const h of beforeHooks) {
+              const decision = await h.beforeSubmit!({
+                ...ctx,
+                input: currentInput,
+                ...(currentScope !== undefined ? { scope: { ...currentScope } } : {}),
+              });
+              if (!decision) continue;
+              if ("reject" in decision) return decision;
+              if (decision.scopePatch) {
+                mergedPatch = { ...(mergedPatch ?? {}), ...decision.scopePatch };
+                currentScope = { ...(currentScope ?? {}), ...decision.scopePatch };
+              }
+              if ("input" in decision && decision.input !== undefined) {
+                currentInput = decision.input;
+                inputChanged = true;
+              }
+            }
+            if (!mergedPatch && !inputChanged) return undefined;
+            return {
+              ...(mergedPatch ? { scopePatch: mergedPatch } : {}),
+              ...(inputChanged ? { input: currentInput } : {}),
+            };
+          },
+        }
+      : {}),
+    ...(attemptHooks.length
+      ? {
+          async onAttemptResult(ctx: AttemptResultContext) {
+            for (const h of attemptHooks) {
+              await h.onAttemptResult!(ctx);
+            }
+          },
+        }
+      : {}),
+    ...(terminalHooks.length
+      ? {
+          async afterTerminal(ctx: AfterTerminalContext) {
+            for (const h of terminalHooks) {
+              await h.afterTerminal!(ctx);
+            }
+          },
+        }
+      : {}),
+  };
+}
+
 const mkErr = taskError;
 
 const extensionsOf = (o: object): Record<string, unknown> => Object.fromEntries(Object.entries(o).filter(([k]) => k.startsWith("x-")));
@@ -232,6 +305,7 @@ export class Executor extends Emitter {
   private readonly drivers: DriverRegistry;
   private readonly defaults: Record<string, Record<string, unknown>>;
   private readonly artifacts: ArtifactHooks;
+  private readonly lifecycleHooks: ExecutorHooks;
   private readonly config: Record<string, ConfigValue>;
   private readonly capabilityConfig: Record<string, Record<string, ConfigValue>>;
   private readonly maxConcurrency: number;
@@ -260,7 +334,13 @@ export class Executor extends Emitter {
     this.secrets = opts.secrets ?? (() => undefined);
     this.configProvider = opts.configProvider;
     const reg = new Map<string, Driver>();
-    for (const d of builtinDrivers({ fetch: opts.fetch, validateUrl: opts.validateUrl })) reg.set(d.name, d);
+    for (const d of builtinDrivers({
+      fetch: opts.fetch,
+      resolveFetch: opts.resolveFetch,
+      validateUrl: opts.validateUrl,
+      transformRequest: opts.transformRequest,
+      transformResponse: opts.transformResponse,
+    })) reg.set(d.name, d);
     for (const d of opts.drivers ?? []) {
       // 同名替换官方实现（例如测试注入）；新增的第三方 driver 必须在 x- 命名空间里，外部契约只认官方 driver 的形状
       if (!reg.has(d.name) && !/^x-[a-z0-9][a-z0-9-]{0,61}$/.test(d.name)) {
@@ -271,6 +351,7 @@ export class Executor extends Emitter {
     this.drivers = reg;
     this.defaults = opts.defaults ?? {};
     this.artifacts = Array.isArray(opts.artifacts) ? composeArtifactHooks(...opts.artifacts) : (opts.artifacts ?? {});
+    this.lifecycleHooks = Array.isArray(opts.hooks) ? composeExecutorHooks(...opts.hooks) : (opts.hooks ?? {});
     this.config = opts.config ?? {};
     this.capabilityConfig = opts.capabilityConfig ?? {};
     this.maxConcurrency = opts.maxConcurrency ?? 32;
@@ -408,6 +489,7 @@ export class Executor extends Emitter {
     address: string,
     params: unknown,
     opts: SubmitOptions,
+    immediate: boolean,
   ): Promise<{ rec: TaskRecord; existed: boolean; inputValid: boolean }> {
     const { id, scenario } = parseAddress(address);
     const def = this.caps.get(id);
@@ -420,14 +502,38 @@ export class Executor extends Emitter {
       throw new ScenarioError(`Capability "${id}" has no scenarios; use "${id}" without "#${scenario}"`);
     }
 
-    const scope = normalizeScope(opts.scope);
+    let scope = normalizeScope(opts.scope);
 
     if (opts.clientRequestId) {
       const dup = await this.store.findByClientRequestId(id, opts.clientRequestId, scenario);
       if (dup) return { rec: dup, existed: true, inputValid: dup.status !== "failed" };
     }
 
-    const prepared = await this.prepareInput(def, scenario, params);
+    let effectiveParams = params;
+    if (this.lifecycleHooks.beforeSubmit) {
+      const decision = await this.lifecycleHooks.beforeSubmit({
+        address: addressOf(def.id, scenario),
+        capabilityId: def.id,
+        ...(scenario !== undefined ? { scenario } : {}),
+        input: effectiveParams,
+        ...(scope !== undefined ? { scope: { ...scope } } : {}),
+        ...(opts.clientRequestId !== undefined ? { clientRequestId: opts.clientRequestId } : {}),
+        immediate,
+      });
+      if (decision) {
+        if ("reject" in decision) {
+          throw new SubmitRejectedError(decision.reject);
+        }
+        if (decision.scopePatch) {
+          scope = normalizeScope({ ...(scope ?? {}), ...decision.scopePatch });
+        }
+        if ("input" in decision && decision.input !== undefined) {
+          effectiveParams = decision.input;
+        }
+      }
+    }
+
+    const prepared = await this.prepareInput(def, scenario, effectiveParams);
     const now = this.now();
     const rec: TaskRecord = {
       id: uuidv7(now),
@@ -459,6 +565,9 @@ export class Executor extends Emitter {
       throw e;
     }
     this.emitUpdate(rec);
+    if (!prepared.ok) {
+      await this.notifyTerminal(rec, "validation_failed");
+    }
     return { rec, existed: false, inputValid: prepared.ok };
   }
 
@@ -470,7 +579,7 @@ export class Executor extends Emitter {
    */
   async submit(address: string, params: unknown, opts: SubmitOptions = {}): Promise<{ taskId: string }> {
     if (this.stopped || !this.started) throw new Error("Executor is not running");
-    const { rec, existed, inputValid } = await this.createTaskRecord(address, params, opts);
+    const { rec, existed, inputValid } = await this.createTaskRecord(address, params, opts, false);
     if (!existed && inputValid && this.mode === "worker") {
       this.enqueue(rec);
       this.dispatch();
@@ -487,7 +596,7 @@ export class Executor extends Emitter {
    */
   async submitNow(address: string, params: unknown, opts: SubmitOptions = {}): Promise<Task> {
     if (this.stopped || !this.started) throw new Error("Executor is not running");
-    const { rec, existed, inputValid } = await this.createTaskRecord(address, params, opts);
+    const { rec, existed, inputValid } = await this.createTaskRecord(address, params, opts, true);
     if (!inputValid) return toPublic(rec);
     if (existed && (rec.status !== "pending" || rec.submitting)) {
       return toPublic(rec);
@@ -564,6 +673,8 @@ export class Executor extends Emitter {
     if (input.outcome === "track" && this.mode === "worker") {
       this.acquireSlot(taskId, this.poolKey(rec.capabilityId, rec.scenario, rec.scope));
       this.schedulePoll(taskId, 0);
+    } else if (input.outcome === "succeeded" || input.outcome === "failed") {
+      await this.notifyTerminal(done, "resolve");
     }
     return toPublic(done);
   }
@@ -1023,13 +1134,46 @@ export class Executor extends Emitter {
     const { ctx, used } = this.makeCtx({ input, taskId: rec.id }, def, rctx);
     const driver = this.driverOf(def);
     const timeoutMs = Math.max(1, Math.min(pol.submitTimeoutMs, deadlineAt - this.now()));
+    const t0 = this.now();
     let r: SubmitResult;
     try {
       r = await driver.submit(execOf(def) as Record<string, unknown>, this.driverCtx(rec, pol, ctx, used, signal, timeoutMs));
     } catch (e) {
-      if (e instanceof TemplateError || e instanceof SecretNotFoundError) return { kind: "fatal", error: mkErr("CONFIG", e.message, false) };
+      if (e instanceof TemplateError || e instanceof SecretNotFoundError) {
+        const err = mkErr("CONFIG", e.message, false);
+        await this.notifyAttempt({
+          phase: "submit",
+          taskId: rec.id,
+          capabilityId: rec.capabilityId,
+          ...(rec.scenario !== undefined ? { scenario: rec.scenario } : {}),
+          ...(rec.scope !== undefined ? { scope: clone(rec.scope) } : {}),
+          attempt: Math.max(1, rec.submitAttempts),
+          durationMs: Math.max(0, this.now() - t0),
+          outcome: "fatal",
+          error: err,
+        });
+        return { kind: "fatal", error: err };
+      }
       throw e;
     }
+    const durationMs = Math.max(0, this.now() - t0);
+    await this.notifyAttempt({
+      phase: "submit",
+      taskId: rec.id,
+      capabilityId: rec.capabilityId,
+      ...(rec.scenario !== undefined ? { scenario: rec.scenario } : {}),
+      ...(rec.scope !== undefined ? { scope: clone(rec.scope) } : {}),
+      attempt: Math.max(1, rec.submitAttempts),
+      durationMs,
+      outcome: signal.aborted ? "aborted" : r.kind,
+      ...(r.kind === "accepted" && r.reply.status !== undefined
+        ? { httpStatus: r.reply.status }
+        : (r.kind === "rejected" || r.kind === "ambiguous") && r.reply?.status !== undefined
+          ? { httpStatus: r.reply.status }
+          : {}),
+      ...(r.kind === "rejected" || r.kind === "ambiguous" || r.kind === "fatal" ? { error: r.error } : {}),
+      ...(r.kind === "rejected" && r.retryAfterMs !== undefined ? { retryAfterMs: r.retryAfterMs } : {}),
+    });
     if (signal.aborted || r.kind === "aborted") return { kind: "aborted" };
     if (r.kind === "accepted") return { kind: "accepted", reply: r.reply, used };
     if (r.kind === "fatal") return r;
@@ -1051,6 +1195,7 @@ export class Executor extends Emitter {
   private driverCtx(rec: TaskRecord, pol: ResolvedPolicy, template: TemplateContext, used: Set<string>, signal: AbortSignal, timeoutMs: number): DriverContext {
     return {
       taskId: rec.id,
+      capabilityId: rec.capabilityId,
       scenario: rec.scenario,
       ...(rec.scope !== undefined ? { scope: clone(rec.scope) } : {}),
       policy: pol,
@@ -1195,14 +1340,44 @@ export class Executor extends Emitter {
         const done = await this.finish(id, "failed", { error: mkErr("CONFIG", `Execution driver "${driver.name}" cannot poll`, true) }, ["running"]);
         return resultOf(done);
       }
+      const t0 = this.now();
       let pr: PollResult;
       try {
         pr = await driver.poll(execOf(def) as Record<string, unknown>, this.driverCtx(rec, pol, ctx, used, signal, pol.pollTimeoutMs));
       } catch (e) {
         if (this.stopped || signal.aborted) return { task: undefined, polled: false };
-        const done = await this.finish(id, "failed", { error: mkErr("CONFIG", (e as Error).message, true) }, ["running"]);
+        const err = mkErr("CONFIG", (e as Error).message, true);
+        await this.notifyAttempt({
+          phase: "poll",
+          taskId: rec.id,
+          capabilityId: rec.capabilityId,
+          ...(rec.scenario !== undefined ? { scenario: rec.scenario } : {}),
+          ...(rec.scope !== undefined ? { scope: clone(rec.scope) } : {}),
+          attempt: rec.pollCount + 1,
+          durationMs: Math.max(0, this.now() - t0),
+          outcome: "fatal",
+          error: err,
+        });
+        const done = await this.finish(id, "failed", { error: err }, ["running"]);
         return resultOf(done);
       }
+      await this.notifyAttempt({
+        phase: "poll",
+        taskId: rec.id,
+        capabilityId: rec.capabilityId,
+        ...(rec.scenario !== undefined ? { scenario: rec.scenario } : {}),
+        ...(rec.scope !== undefined ? { scope: clone(rec.scope) } : {}),
+        attempt: rec.pollCount + 1,
+        durationMs: Math.max(0, this.now() - t0),
+        outcome: this.stopped || signal.aborted ? "aborted" : pr.kind,
+        ...(pr.kind === "reply" && pr.reply.status !== undefined
+          ? { httpStatus: pr.reply.status }
+          : (pr.kind === "transient" || pr.kind === "fatal") && pr.reply?.status !== undefined
+            ? { httpStatus: pr.reply.status }
+            : {}),
+        ...(pr.kind === "transient" || pr.kind === "fatal" ? { error: pr.error } : {}),
+        ...(pr.kind === "transient" && pr.retryAfterMs !== undefined ? { retryAfterMs: pr.retryAfterMs } : {}),
+      });
       if (this.stopped || signal.aborted || pr.kind === "aborted") {
         return { task: undefined, polled: false };
       }
@@ -1390,8 +1565,29 @@ export class Executor extends Emitter {
     from: TaskStatus[] = ["pending", "running"],
   ): Promise<TaskRecord | undefined> {
     const rec = await this.save(id, { ...patch, status, submitting: false, nextPollAt: undefined, finishedAt: this.now() }, from);
-    if (rec) this.cleanup(id);
+    if (rec) {
+      this.cleanup(id);
+      await this.notifyTerminal(rec, status === "cancelled" ? "cancel" : "finish");
+    }
     return rec;
+  }
+
+  private async notifyAttempt(ctx: AttemptResultContext): Promise<void> {
+    if (!this.lifecycleHooks.onAttemptResult) return;
+    try {
+      await this.lifecycleHooks.onAttemptResult(ctx);
+    } catch (e) {
+      this.log({ level: "warn", msg: "onAttemptResult hook threw", taskId: ctx.taskId, error: String(e) });
+    }
+  }
+
+  private async notifyTerminal(rec: TaskRecord, reason: AfterTerminalContext["reason"]): Promise<void> {
+    if (!this.lifecycleHooks.afterTerminal) return;
+    try {
+      await this.lifecycleHooks.afterTerminal({ task: toPublic(rec), reason });
+    } catch (e) {
+      this.log({ level: "warn", msg: "afterTerminal hook threw", taskId: rec.id, error: String(e) });
+    }
   }
 
   private cleanup(id: string): void {

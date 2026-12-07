@@ -46,6 +46,8 @@ export interface PollTiming {
 
 export interface DriverContext {
   taskId: string;
+  /** 当前执行的能力 ID（如 "image.gpt-image-2-6-flare"） */
+  capabilityId: string;
   scenario?: string;
   /** 任务级非敏感路由/租户作用域（如有） */
   scope?: TaskScope;
