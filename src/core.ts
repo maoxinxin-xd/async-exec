@@ -4,7 +4,18 @@
  */
 
 // 执行器
-export { Executor, createExecutor, composeArtifactHooks, envSecrets, envConfig, type ExecutorOptions } from "./executor.js";
+export {
+  Executor,
+  createExecutor,
+  composeArtifactHooks,
+  envSecrets,
+  envConfig,
+  type ExecutorMode,
+  type ExecutorOptions,
+  type PollOnceOptions,
+  type SweepDueTasksOptions,
+  type SweepDueTasksResult,
+} from "./executor.js";
 export { MemoryStore } from "./memory-store.js";
 
 // 能力定义
@@ -46,7 +57,7 @@ export {
   type PollResult,
   type PollTiming,
 } from "./driver.js";
-export { httpDriver } from "./drivers/http.js";
+export { httpDriver, type HttpDriverOptions, type UrlValidator } from "./drivers/http.js";
 // 给 driver 作者：按 SDK 的模板语义渲染 execution 里的模板（ctx 用 DriverContext.template）
 export { render as renderTemplate, type TemplateContext } from "./template.js";
 

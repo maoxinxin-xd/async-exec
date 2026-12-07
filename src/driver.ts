@@ -1,7 +1,7 @@
 import { defaultNextAction } from "./catalog.js";
 import type { ResolvedPolicy } from "./schema.js";
 import type { TemplateContext } from "./template.js";
-import type { ErrorCode, TaskError } from "./types.js";
+import type { ErrorCode, TaskError, TaskScope } from "./types.js";
 import { truncate } from "./util.js";
 
 /**
@@ -47,6 +47,8 @@ export interface PollTiming {
 export interface DriverContext {
   taskId: string;
   scenario?: string;
+  /** 任务级非敏感路由/租户作用域（如有） */
+  scope?: TaskScope;
   policy: ResolvedPolicy;
   /** 已绑定 input / taskId / remoteId / secret / config 的模板上下文 */
   template: TemplateContext;

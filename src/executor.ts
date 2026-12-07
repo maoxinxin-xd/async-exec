@@ -5,6 +5,7 @@ import type { CapabilityReport } from "./analyze.js";
 import { CapabilityError, CapabilityNotFoundError, ClientRequestConflictError, ResolveError, ScenarioError, SecretNotFoundError, StoreInUseError, TemplateError } from "./errors.js";
 import { DEFAULT_POLL_TIMING, taskError, type Driver, type DriverContext, type DriverRegistry, type DriverReply, type PollResult, type SubmitResult } from "./driver.js";
 import { builtinDrivers } from "./drivers/index.js";
+import type { UrlValidator } from "./drivers/http.js";
 import { debugSnapshot } from "./http.js";
 import {
   capabilityVersion,
@@ -27,16 +28,20 @@ import {
   type ArtifactHooks,
   type CapabilityCard,
   type CapabilityDef,
+  type ConfigProvider,
   type ConfigValue,
   type ErrorCode,
   type ListFilter,
   type Logger,
+  type ResolveContext,
   type SecretProvider,
   type Store,
+  type StoreUpdateOptions,
   type SubmitOptions,
   type Task,
   type TaskError,
   type TaskRecord,
+  type TaskScope,
   type TaskStatus,
   type Resolution,
   type ResolveInput,
@@ -45,11 +50,49 @@ import {
 } from "./types.js";
 import { clone, extract, fillMissing, isPlainObject, redact, redactDeep, sleep, uuidv7 } from "./util.js";
 
+/**
+ * 执行器运行模式：
+ * - `worker`（默认）：单实例后台执行模式，启动时独占 Store、做崩溃恢复并用内存定时器自动排队/轮询。
+ * - `stateless`：无状态多实例模式（适用于 Serverless / 多 Pod 网关），不独占 Store、不启内存定时器，
+ *   通过 `submitNow()` / `pollOnce()` / `sweepDueTasks()` 配合存储层原子 CAS 步进。
+ */
+export type ExecutorMode = "worker" | "stateless";
+
+export interface PollOnceOptions {
+  /** 忽略 nextPollAt 节流立即向远端查询一次（默认 false） */
+  force?: boolean;
+  /** 原子认领租约时长（毫秒），防止多实例并发重复查询同一任务 */
+  leaseMs?: number;
+}
+
+export interface SweepDueTasksOptions {
+  /** 单次最多巡检的到期 running 任务数（默认 50，范围 1–500） */
+  limit?: number;
+  /** 传给 pollOnce 的原子租约时长（毫秒） */
+  leaseMs?: number;
+  /** 是否顺带清理已过保留期的终态任务（默认 false） */
+  runRetention?: boolean;
+}
+
+export interface SweepDueTasksResult {
+  checked: number;
+  polled: number;
+  finished: Task[];
+  markedUnknown: Task[];
+  deleted: number;
+}
+
 export interface ExecutorOptions {
   store: Store;
-  /** 密钥提供者；密钥只在发请求时取用，不落库 */
+  /** 运行模式：默认 `"worker"`；多实例无状态后端（如 CloudRun / Serverless）使用 `"stateless"` */
+  mode?: ExecutorMode;
+  /** 密钥提供者；密钥只在发请求时取用，不落库；接收 `(name, ctx?)` 支持按任务 scope 动态取密钥 */
   secrets?: SecretProvider;
+  /** 动态部署期配置提供者（按任务 scope / capabilityId 实时返回如 BASE_URL），优先级最高：configProvider > capabilityConfig > config > Schema default */
+  configProvider?: ConfigProvider;
   fetch?: typeof fetch;
+  /** 出站 HTTP URL 安全校验钩子（透传给内置 httpDriver，可用于防 SSRF） */
+  validateUrl?: UrlValidator;
   /**
    * 部署层默认值（键为能力 id，或 `id#场景` 仅对该场景生效，后者优先）：优先级低于调用方、高于 intentMap 与 Schema default。
    * 只补该场景可见的字段，其余静默忽略（不会因此破坏其他场景）。
@@ -57,7 +100,7 @@ export interface ExecutorOptions {
   defaults?: Record<string, Record<string, unknown>>;
   /**
    * 部署期配置（非密钥），供 `{{config.NAME}}` 引用，如 base URL。值可以是字符串（例如来自环境变量），
-   * 会按能力里的声明转成 number/boolean。优先级：capabilityConfig > config > 能力声明的 default。
+   * 会按能力里的声明转成 number/boolean。优先级：configProvider > capabilityConfig > config > 能力声明的 default。
    * 每次发请求时读取，不随任务快照。
    */
   config?: Record<string, ConfigValue>;
@@ -74,8 +117,13 @@ export interface ExecutorOptions {
    * 能力定义里 `execution.driver` 指名使用哪一个。
    */
   drivers?: Driver[];
-  /** 全局最大在途任务数，默认 32 */
+  /** 全局最大在途任务数，默认 32（worker 模式） */
   maxConcurrency?: number;
+  /**
+   * 并发槽位分组键（worker 模式）。默认按 `capabilityId` 分组；
+   * 可自定义为 `${capabilityId}:${scope?.channelId ?? "default"}` 以隔离平台渠道池与用户 BYOK 渠道。
+   */
+  concurrencyKey?: (ctx: { capabilityId: string; scenario?: string; scope?: TaskScope }) => string;
   /** 终态任务保留时长，默认 30 天。unknown 任务不参与清理，直到 resolve() 给出结论（之后从对账时间起算） */
   retentionMs?: number;
   logger?: Logger;
@@ -139,6 +187,17 @@ const mkErr = taskError;
 
 const extensionsOf = (o: object): Record<string, unknown> => Object.fromEntries(Object.entries(o).filter(([k]) => k.startsWith("x-")));
 
+function normalizeScope(scope: TaskScope | undefined): TaskScope | undefined {
+  if (scope === undefined) return undefined;
+  if (!isPlainObject(scope)) throw new Error("SubmitOptions.scope must be a plain Record<string, string>");
+  const out: TaskScope = {};
+  for (const [k, v] of Object.entries(scope)) {
+    if (typeof v !== "string") throw new Error(`SubmitOptions.scope["${k}"] must be a string`);
+    out[k] = v;
+  }
+  return out;
+}
+
 export function toPublic(r: TaskRecord): Task {
   return {
     id: r.id,
@@ -146,6 +205,7 @@ export function toPublic(r: TaskRecord): Task {
     scenario: r.scenario,
     capabilityVersion: r.capabilityVersion,
     status: r.status,
+    ...(r.scope !== undefined ? { scope: clone(r.scope) } : {}),
     input: r.input,
     remoteId: r.remoteId,
     progress: r.progress,
@@ -161,18 +221,21 @@ export function toPublic(r: TaskRecord): Task {
   };
 }
 
-/** 每个 Store 对象当前归哪个执行器（单实例：同一个存储不能被两个执行器同时使用） */
+/** 每个 Store 对象当前归哪个执行器（单实例：同一个存储不能被两个 worker 执行器同时使用） */
 const storeOwners = new WeakMap<object, object>();
 
 export class Executor extends Emitter {
   private readonly store: Store;
+  private readonly mode: ExecutorMode;
   private readonly secrets: SecretProvider;
+  private readonly configProvider?: ConfigProvider;
   private readonly drivers: DriverRegistry;
   private readonly defaults: Record<string, Record<string, unknown>>;
   private readonly artifacts: ArtifactHooks;
   private readonly config: Record<string, ConfigValue>;
   private readonly capabilityConfig: Record<string, Record<string, ConfigValue>>;
   private readonly maxConcurrency: number;
+  private readonly concurrencyKey?: (ctx: { capabilityId: string; scenario?: string; scope?: TaskScope }) => string;
   private readonly retentionMs: number;
   private readonly log: Logger;
   private readonly now: () => number;
@@ -180,9 +243,9 @@ export class Executor extends Emitter {
 
   private caps = new Map<string, CapabilityDef>();
   private hooks = new Map<string, { validate?: ValidationHook; result?: ResultHook }>(); // 函数不能进 JSON 快照，单独存
-  private queue: Array<{ id: string; capabilityId: string; limit: number }> = [];
-  private slotOf = new Map<string, string>(); // taskId → capabilityId
-  private activeBy = new Map<string, number>(); // capabilityId → 在途数
+  private queue: Array<{ id: string; poolKey: string; limit: number }> = [];
+  private slotOf = new Map<string, string>(); // taskId → poolKey
+  private activeBy = new Map<string, number>(); // poolKey → 在途数
   private timers = new Map<string, NodeJS.Timeout>();
   private controllers = new Map<string, AbortController>();
   private housekeeping?: NodeJS.Timeout;
@@ -193,9 +256,11 @@ export class Executor extends Emitter {
     super();
     this.setMaxListeners(0);
     this.store = opts.store;
+    this.mode = opts.mode ?? "worker";
     this.secrets = opts.secrets ?? (() => undefined);
+    this.configProvider = opts.configProvider;
     const reg = new Map<string, Driver>();
-    for (const d of builtinDrivers(opts)) reg.set(d.name, d);
+    for (const d of builtinDrivers({ fetch: opts.fetch, validateUrl: opts.validateUrl })) reg.set(d.name, d);
     for (const d of opts.drivers ?? []) {
       // 同名替换官方实现（例如测试注入）；新增的第三方 driver 必须在 x- 命名空间里，外部契约只认官方 driver 的形状
       if (!reg.has(d.name) && !/^x-[a-z0-9][a-z0-9-]{0,61}$/.test(d.name)) {
@@ -209,10 +274,12 @@ export class Executor extends Emitter {
     this.config = opts.config ?? {};
     this.capabilityConfig = opts.capabilityConfig ?? {};
     this.maxConcurrency = opts.maxConcurrency ?? 32;
+    this.concurrencyKey = opts.concurrencyKey;
     this.retentionMs = opts.retentionMs ?? 30 * DAY;
     this.log = opts.logger ?? (() => {});
     this.now = opts.now ?? Date.now;
     this.random = opts.random ?? Math.random;
+    if (this.mode === "stateless") this.started = true;
   }
 
   // ───────────────────────── 注册 ─────────────────────────
@@ -220,7 +287,7 @@ export class Executor extends Emitter {
   /** 注册能力。定义有问题（语法、引用不存在等）会抛 CapabilityError；可疑之处通过返回值与 logger 报告。 */
   register(def: CapabilityDef): CapabilityReport {
     const report = validateCapability(def, { drivers: this.drivers });
-    const { problems } = this.resolveConfig(def);
+    const { problems } = this.resolveConfig(def, Boolean(this.configProvider));
     if (problems.length) throw new CapabilityError(`Invalid configuration for capability "${def.id}"`, problems);
     const existing = this.caps.get(def.id);
     if (existing && capabilityVersion(existing) === capabilityVersion(def) && hashDef(existing) !== hashDef(def)) {
@@ -248,16 +315,20 @@ export class Executor extends Emitter {
    */
   async verifySecrets(): Promise<{ ok: boolean; missing: Array<{ capabilityId: string; secret: string; description?: string }> }> {
     const missing: Array<{ capabilityId: string; secret: string; description?: string }> = [];
+    const cacheByName = this.secrets.length <= 1;
     const cache = new Map<string, boolean>();
     for (const def of this.caps.values()) {
       for (const [name, decl] of Object.entries(def.secrets ?? {})) {
         if (decl.required === false) continue;
-        let has = cache.get(name);
+        let has = cacheByName ? cache.get(name) : undefined;
         if (has === undefined) {
-          const v = await this.secrets(name);
-          cache.set(name, (has = v !== undefined && v !== ""));
+          const v = await this.secrets(name, { capabilityId: def.id });
+          has = v !== undefined && v !== "";
+          if (cacheByName) cache.set(name, has);
         }
-        if (!has) missing.push({ capabilityId: def.id, secret: name, ...(decl.description ? { description: decl.description } : {}) });
+        if (!has) {
+          missing.push({ capabilityId: def.id, secret: name, ...(decl.description ? { description: decl.description } : {}) });
+        }
       }
     }
     return { ok: missing.length === 0, missing };
@@ -265,8 +336,13 @@ export class Executor extends Emitter {
 
   // ───────────────────────── 生命周期 ─────────────────────────
 
-  /** 崩溃恢复并开始工作。createExecutor() 会自动调用。 */
+  /** 崩溃恢复并开始工作。createExecutor() 会自动调用。stateless 模式下不独占 Store、不启后台定时器。 */
   async start(): Promise<void> {
+    if (this.mode === "stateless") {
+      this.started = true;
+      this.stopped = false;
+      return;
+    }
     if (this.started) return;
     const owner = storeOwners.get(this.store);
     if (owner && owner !== this) {
@@ -279,7 +355,7 @@ export class Executor extends Emitter {
 
     // 先恢复在途（占用并发槽位），再排队未开始的
     for (const rec of await this.store.listByStatuses(["running"])) {
-      this.acquireSlot(rec.id, rec.capabilityId);
+      this.acquireSlot(rec.id, this.poolKey(rec.capabilityId, rec.scenario, rec.scope));
       this.schedulePoll(rec.id, Math.max(0, (rec.nextPollAt ?? now) - now));
     }
     for (const rec of await this.store.listByStatuses(["pending"])) {
@@ -328,12 +404,11 @@ export class Executor extends Emitter {
 
   // ───────────────────────── 对外 API ─────────────────────────
 
-  /**
-   * 立即返回 taskId。入参不合法时任务直接是 failed(VALIDATION)，调用方只需一条处理路径。
-   * `address` 是能力 id；能力定义了场景时写成 `id#场景`（地址写错属于调用方式错误，直接抛 ScenarioError）。
-   */
-  async submit(address: string, params: unknown, opts: SubmitOptions = {}): Promise<{ taskId: string }> {
-    if (this.stopped || !this.started) throw new Error("Executor is not running");
+  private async createTaskRecord(
+    address: string,
+    params: unknown,
+    opts: SubmitOptions,
+  ): Promise<{ rec: TaskRecord; existed: boolean; inputValid: boolean }> {
     const { id, scenario } = parseAddress(address);
     const def = this.caps.get(id);
     if (!def) throw new CapabilityNotFoundError(id);
@@ -345,9 +420,11 @@ export class Executor extends Emitter {
       throw new ScenarioError(`Capability "${id}" has no scenarios; use "${id}" without "#${scenario}"`);
     }
 
+    const scope = normalizeScope(opts.scope);
+
     if (opts.clientRequestId) {
       const dup = await this.store.findByClientRequestId(id, opts.clientRequestId, scenario);
-      if (dup) return { taskId: dup.id };
+      if (dup) return { rec: dup, existed: true, inputValid: dup.status !== "failed" };
     }
 
     const prepared = await this.prepareInput(def, scenario, params);
@@ -360,6 +437,7 @@ export class Executor extends Emitter {
       capabilitySnapshot: def,
       status: prepared.ok ? "pending" : "failed",
       submitting: false,
+      ...(scope !== undefined ? { scope } : {}),
       input: prepared.ok ? prepared.input : prepared.raw,
       clientRequestId: opts.clientRequestId,
       error: prepared.ok ? undefined : prepared.error,
@@ -376,16 +454,47 @@ export class Executor extends Emitter {
       // 并发的重复提交：先查重时都没看到，插入时只有一个能成功 → 其余收敛到已有任务
       if (e instanceof ClientRequestConflictError && opts.clientRequestId) {
         const dup = await this.store.findByClientRequestId(id, opts.clientRequestId, scenario);
-        if (dup) return { taskId: dup.id };
+        if (dup) return { rec: dup, existed: true, inputValid: dup.status !== "failed" };
       }
       throw e;
     }
     this.emitUpdate(rec);
-    if (prepared.ok) {
+    return { rec, existed: false, inputValid: prepared.ok };
+  }
+
+  /**
+   * 立即返回 taskId。入参不合法时任务直接是 failed(VALIDATION)，调用方只需一条处理路径。
+   * `address` 是能力 id；能力定义了场景时写成 `id#场景`（地址写错属于调用方式错误，直接抛 ScenarioError）。
+   * - `worker` 模式下自动入队并后台提交；
+   * - `stateless` 模式下仅落库 `pending`（若希望在当前请求内直接发上游，请调用 `submitNow()`）。
+   */
+  async submit(address: string, params: unknown, opts: SubmitOptions = {}): Promise<{ taskId: string }> {
+    if (this.stopped || !this.started) throw new Error("Executor is not running");
+    const { rec, existed, inputValid } = await this.createTaskRecord(address, params, opts);
+    if (!existed && inputValid && this.mode === "worker") {
       this.enqueue(rec);
       this.dispatch();
     }
     return { taskId: rec.id };
+  }
+
+  /**
+   * 无状态立即提交（同时兼容 `stateless` 与 `worker` 模式）：
+   * 校验入参 → 落库 → 原子认领（`submitting: false → true`）→ 立即向远端发出 submit 请求。
+   * - 异步轮询型能力拿到 `remoteId` 后保存 `running` 并立即返回（`stateless` 模式不挂内存定时器）；
+   * - 同步阻塞型能力等待上游完成、转存资产并保存终态后返回；
+   * - 重复 `clientRequestId` 直接收敛到已有任务，绝不重复提交。
+   */
+  async submitNow(address: string, params: unknown, opts: SubmitOptions = {}): Promise<Task> {
+    if (this.stopped || !this.started) throw new Error("Executor is not running");
+    const { rec, existed, inputValid } = await this.createTaskRecord(address, params, opts);
+    if (!inputValid) return toPublic(rec);
+    if (existed && (rec.status !== "pending" || rec.submitting)) {
+      return toPublic(rec);
+    }
+    await this.runTask(rec.id, { atomicClaim: true });
+    const latest = await this.store.get(rec.id);
+    return toPublic(latest ?? rec);
   }
 
   /**
@@ -452,8 +561,8 @@ export class Executor extends Emitter {
 
     const done = await this.save(taskId, { ...patch, resolution }, ["unknown"]);
     if (!done) throw new ResolveError(`Task "${taskId}" changed while resolving; read it again`);
-    if (input.outcome === "track") {
-      this.acquireSlot(taskId, rec.capabilityId);
+    if (input.outcome === "track" && this.mode === "worker") {
+      this.acquireSlot(taskId, this.poolKey(rec.capabilityId, rec.scenario, rec.scope));
       this.schedulePoll(taskId, 0);
     }
     return toPublic(done);
@@ -556,6 +665,70 @@ export class Executor extends Emitter {
     return done ? toPublic(done) : this.get(taskId);
   }
 
+  /**
+   * 无状态按需懒轮询（给 `GET /v1/tasks/:id` 或外部调度器调用）：
+   * - 任务不存在返回 `undefined`；已终态或非 `running` 直接返回最新状态；
+   * - 未到 `nextPollAt`（且未超 `deadlineAt`、未设 `force: true`）直接返回缓存状态（防刷保护）；
+   * - 到达轮询时间后通过存储原子 CAS 抢占租约，保证多实例并发查询时仅 1 个实例访问上游，终态自动执行 `artifactHooks`。
+   */
+  async pollOnce(taskId: string, opts: PollOnceOptions = {}): Promise<Task | undefined> {
+    if (this.stopped || !this.started) throw new Error("Executor is not running");
+    const { task } = await this.pollTask(taskId, { force: opts.force, leaseMs: opts.leaseMs, fromWorker: false });
+    return task;
+  }
+
+  /**
+   * 无状态兜底巡检（给定时触发器 / Cron 调用）：
+   * 1. 批量拉取到期 `running` 任务并调用 `pollOnce` 推进（转存资产 / 标记终态 / 处理超时）；
+   * 2. 检查因无状态实例在提交途中崩溃而超时的 `pending(submitting=true)` 任务：非幂等一律转 `unknown`，绝不自动重发；
+   * 3. 可选清理超过 `retentionMs` 的历史终态记录（不删 `unknown`）。
+   */
+  async sweepDueTasks(opts: SweepDueTasksOptions = {}): Promise<SweepDueTasksResult> {
+    if (this.stopped || !this.started) throw new Error("Executor is not running");
+    const now = this.now();
+    const limit = Math.min(Math.max(opts.limit ?? 50, 1), 500);
+    const due = this.store.listDue
+      ? await this.store.listDue(now, limit)
+      : (await this.store.listByStatuses(["running"]))
+          .filter((r) => r.nextPollAt === undefined || r.nextPollAt <= now)
+          .slice(0, limit);
+
+    let polled = 0;
+    const finished: Task[] = [];
+    for (const rec of due) {
+      if (this.stopped) break;
+      const r = await this.pollTask(rec.id, { leaseMs: opts.leaseMs, fromWorker: false });
+      if (r.polled) polled++;
+      if (r.polled && r.task && isTerminal(r.task.status)) finished.push(r.task);
+    }
+
+    const markedUnknown: Task[] = [];
+    for (const rec of await this.store.listByStatuses(["pending"])) {
+      if (this.stopped) break;
+      if (!rec.submitting) continue;
+      if (rec.deadlineAt === undefined || now < rec.deadlineAt) continue;
+      if (resolvePolicy(rec.capabilitySnapshot).idempotent) {
+        await this.save(rec.id, { submitting: false }, { onlyIfStatusIn: ["pending"], onlyIfSubmitting: true });
+      } else {
+        const unk = await this.save(
+          rec.id,
+          {
+            status: "unknown",
+            submitting: false,
+            nextPollAt: undefined,
+            finishedAt: now,
+            error: mkErr("OUTCOME_UNKNOWN", "Submit did not finish before deadline while in flight; the upstream may have accepted it. Not resent.", "unknown"),
+          },
+          { onlyIfStatusIn: ["pending"], onlyIfSubmitting: true },
+        );
+        if (unk) markedUnknown.push(toPublic(unk));
+      }
+    }
+
+    const deleted = opts.runRetention ? await this.store.deleteFinishedBefore(now - this.retentionMs) : 0;
+    return { checked: due.length, polled, finished, markedUnknown, deleted };
+  }
+
   // ───────────────────────── 入参处理 ─────────────────────────
 
   /**
@@ -625,37 +798,46 @@ export class Executor extends Emitter {
 
   // ───────────────────────── 调度 ─────────────────────────
 
+  private poolKey(capabilityId: string, scenario?: string, scope?: TaskScope): string {
+    if (!this.concurrencyKey) return capabilityId;
+    return this.concurrencyKey({
+      capabilityId,
+      ...(scenario !== undefined ? { scenario } : {}),
+      ...(scope !== undefined ? { scope: clone(scope) } : {}),
+    });
+  }
+
   private enqueue(rec: TaskRecord): void {
     this.queue.push({
       id: rec.id,
-      capabilityId: rec.capabilityId,
+      poolKey: this.poolKey(rec.capabilityId, rec.scenario, rec.scope),
       limit: resolvePolicy(rec.capabilitySnapshot).concurrency ?? Infinity,
     });
   }
 
-  private acquireSlot(id: string, capabilityId: string): void {
-    this.slotOf.set(id, capabilityId);
-    this.activeBy.set(capabilityId, (this.activeBy.get(capabilityId) ?? 0) + 1);
+  private acquireSlot(id: string, poolKey: string): void {
+    this.slotOf.set(id, poolKey);
+    this.activeBy.set(poolKey, (this.activeBy.get(poolKey) ?? 0) + 1);
   }
 
   private releaseSlot(id: string): void {
-    const cap = this.slotOf.get(id);
-    if (cap === undefined) return;
+    const key = this.slotOf.get(id);
+    if (key === undefined) return;
     this.slotOf.delete(id);
-    this.activeBy.set(cap, Math.max(0, (this.activeBy.get(cap) ?? 1) - 1));
+    this.activeBy.set(key, Math.max(0, (this.activeBy.get(key) ?? 1) - 1));
   }
 
   private dispatch(): void {
-    if (this.stopped) return;
+    if (this.stopped || this.mode !== "worker") return;
     for (let i = 0; i < this.queue.length; ) {
       if (this.slotOf.size >= this.maxConcurrency) break;
       const q = this.queue[i]!;
-      if ((this.activeBy.get(q.capabilityId) ?? 0) >= q.limit) {
+      if ((this.activeBy.get(q.poolKey) ?? 0) >= q.limit) {
         i++;
         continue;
       }
       this.queue.splice(i, 1);
-      this.acquireSlot(q.id, q.capabilityId);
+      this.acquireSlot(q.id, q.poolKey);
       void this.runTask(q.id).catch((e) => {
         this.log({ level: "error", msg: "runTask crashed", taskId: q.id, error: String(e) });
         void this.finish(q.id, "failed", { error: mkErr("CONFIG", `Internal error: ${String(e)}`, "unknown") });
@@ -669,7 +851,7 @@ export class Executor extends Emitter {
 
   // ───────────────────────── 提交阶段 ─────────────────────────
 
-  private async runTask(id: string): Promise<void> {
+  private async runTask(id: string, runOpts: { atomicClaim?: boolean } = {}): Promise<void> {
     const first = await this.store.get(id);
     if (!first || first.status !== "pending") {
       this.cleanup(id);
@@ -684,15 +866,25 @@ export class Executor extends Emitter {
 
     for (let attempt = 1; ; attempt++) {
       if (this.stopped || ctrl.signal.aborted) return;
+      const claimOpts: StoreUpdateOptions =
+        runOpts.atomicClaim && attempt === 1
+          ? { onlyIfStatusIn: ["pending"], onlyIfSubmitting: false }
+          : { onlyIfStatusIn: ["pending"] };
       const rec = await this.save(
         id,
         { submitting: true, submitAttempts: first.submitAttempts + attempt, startedAt, deadlineAt },
-        ["pending"],
+        claimOpts,
       );
-      if (!rec) return; // 已被取消
+      if (!rec) {
+        this.controllers.delete(id);
+        return; // 已被取消或被其他无状态实例认领
+      }
 
       const out = await this.attemptSubmit(rec, def, pol, deadlineAt, ctrl.signal);
-      if (this.stopped || ctrl.signal.aborted || out.kind === "aborted") return;
+      if (this.stopped || ctrl.signal.aborted || out.kind === "aborted") {
+        this.controllers.delete(id);
+        return;
+      }
 
       switch (out.kind) {
         case "accepted":
@@ -725,14 +917,14 @@ export class Executor extends Emitter {
     }
   }
 
-  /** 按声明解析某能力的部署配置：capabilityConfig > config > default；缺失/类型/格式问题收集到 problems */
-  private resolveConfig(def: CapabilityDef): { values: Record<string, ConfigValue>; problems: string[] } {
+  /** 按声明解析某能力的静态部署配置：capabilityConfig > config > default；allowMissingDynamic=true 时跳过缺失必填检查（交由 configProvider 运行时解析） */
+  private resolveConfig(def: CapabilityDef, allowMissingDynamic = false): { values: Record<string, ConfigValue>; problems: string[] } {
     const values: Record<string, ConfigValue> = {};
     const problems: string[] = [];
     for (const [name, decl] of Object.entries(def.config ?? {})) {
       const raw = this.capabilityConfig[def.id]?.[name] ?? this.config[name] ?? decl.default;
       if (raw === undefined) {
-        if (decl.required ?? decl.default === undefined) {
+        if (!allowMissingDynamic && (decl.required ?? decl.default === undefined)) {
           problems.push(`config "${name}" is required but was not provided (pass it in ExecutorOptions.config / capabilityConfig, or declare a default)${decl.description ? ` — ${decl.description}` : ""}`);
         }
         continue;
@@ -744,16 +936,52 @@ export class Executor extends Emitter {
     return { values, problems };
   }
 
-  private makeCtx(vars: Record<string, unknown>, def: CapabilityDef): { ctx: TemplateContext; used: Set<string> } {
+  /** 运行时解析单个配置项：configProvider > capabilityConfig > config > Schema default，均经过声明强校验 */
+  private async resolveConfigValue(def: CapabilityDef, name: string, rctx: ResolveContext): Promise<ConfigValue | undefined> {
+    const decl = def.config?.[name];
+    if (!decl) return undefined;
+    const provided = this.configProvider ? await this.configProvider(name, rctx) : undefined;
+    const raw = provided ?? this.capabilityConfig[def.id]?.[name] ?? this.config[name] ?? decl.default;
+    if (raw === undefined) return undefined;
+    const r = coerceConfig(decl, raw);
+    if (!r.ok) throw new TemplateError(`Invalid config "${name}": ${r.error}`);
+    return r.value;
+  }
+
+  private async resolveConfigMap(def: CapabilityDef, rctx: ResolveContext): Promise<Record<string, ConfigValue>> {
+    const out: Record<string, ConfigValue> = {};
+    for (const name of Object.keys(def.config ?? {})) {
+      const v = await this.resolveConfigValue(def, name, rctx);
+      if (v !== undefined) out[name] = v;
+    }
+    return out;
+  }
+
+  private makeResolveCtx(rec: TaskRecord, phase: ResolveContext["phase"]): ResolveContext {
+    return {
+      taskId: rec.id,
+      capabilityId: rec.capabilityId,
+      ...(rec.scenario !== undefined ? { scenario: rec.scenario } : {}),
+      ...(rec.scope !== undefined ? { scope: clone(rec.scope) } : {}),
+      phase,
+    };
+  }
+
+  private makeCtx(vars: Record<string, unknown>, def: CapabilityDef, rctx: ResolveContext): { ctx: TemplateContext; used: Set<string> } {
     const used = new Set<string>();
-    const { values: cfg } = this.resolveConfig(def);
+    const cfgCache = new Map<string, ConfigValue | undefined>();
     return {
       used,
       ctx: {
         vars,
-        config: (name) => cfg[name],
+        config: async (name) => {
+          if (cfgCache.has(name)) return cfgCache.get(name);
+          const v = await this.resolveConfigValue(def, name, rctx);
+          cfgCache.set(name, v);
+          return v;
+        },
         secret: async (name) => {
-          const v = await this.secrets(name);
+          const v = await this.secrets(name, rctx);
           if (v === undefined) throw new SecretNotFoundError(name, def.secrets?.[name]?.description);
           used.add(v);
           return v;
@@ -762,12 +990,14 @@ export class Executor extends Emitter {
     };
   }
 
-  private artifactCtx(rec: TaskRecord, def: CapabilityDef, signal?: AbortSignal): ArtifactHookContext {
-    const { values } = this.resolveConfig(def);
+  private async artifactCtx(rec: TaskRecord, def: CapabilityDef, signal?: AbortSignal): Promise<ArtifactHookContext> {
+    const rctx = this.makeResolveCtx(rec, "artifact");
+    const values = await this.resolveConfigMap(def, rctx);
     return {
       taskId: rec.id,
       capabilityId: rec.capabilityId,
       ...(rec.scenario !== undefined ? { scenario: rec.scenario } : {}),
+      ...(rec.scope !== undefined ? { scope: clone(rec.scope) } : {}),
       driver: execOf(def).driver,
       config: Object.freeze({ ...values }),
       ...(signal ? { signal } : {}),
@@ -784,12 +1014,13 @@ export class Executor extends Emitter {
     let input: unknown = rec.input;
     if (this.artifacts.resolveInput) {
       try {
-        input = await this.artifacts.resolveInput(clone(rec.input), this.artifactCtx(rec, def, signal));
+        input = await this.artifacts.resolveInput(clone(rec.input), await this.artifactCtx(rec, def, signal));
       } catch (e) {
         return { kind: "fatal", error: mkErr("ARTIFACT_ERROR", `resolveInput failed: ${(e as Error).message}`, false) };
       }
     }
-    const { ctx, used } = this.makeCtx({ input, taskId: rec.id }, def);
+    const rctx = this.makeResolveCtx(rec, "submit");
+    const { ctx, used } = this.makeCtx({ input, taskId: rec.id }, def, rctx);
     const driver = this.driverOf(def);
     const timeoutMs = Math.max(1, Math.min(pol.submitTimeoutMs, deadlineAt - this.now()));
     let r: SubmitResult;
@@ -818,7 +1049,17 @@ export class Executor extends Emitter {
   }
 
   private driverCtx(rec: TaskRecord, pol: ResolvedPolicy, template: TemplateContext, used: Set<string>, signal: AbortSignal, timeoutMs: number): DriverContext {
-    return { taskId: rec.id, scenario: rec.scenario, policy: pol, template, signal, timeoutMs, now: this.now, redact: (x) => redact(x, used) };
+    return {
+      taskId: rec.id,
+      scenario: rec.scenario,
+      ...(rec.scope !== undefined ? { scope: clone(rec.scope) } : {}),
+      policy: pol,
+      template,
+      signal,
+      timeoutMs,
+      now: this.now,
+      redact: (x) => redact(x, used),
+    };
   }
 
   private pollTiming(def: CapabilityDef) {
@@ -856,20 +1097,24 @@ export class Executor extends Emitter {
       await this.sendRemoteCancel({ ...rec, remoteId });
       return;
     }
-    this.schedulePoll(rec.id, poll.intervalMs);
+    this.controllers.delete(rec.id);
+    if (this.mode === "worker") {
+      if (!this.slotOf.has(rec.id)) this.acquireSlot(rec.id, this.poolKey(rec.capabilityId, rec.scenario, rec.scope));
+      this.schedulePoll(rec.id, poll.intervalMs);
+    }
   }
 
   // ───────────────────────── 轮询阶段 ─────────────────────────
 
   private schedulePoll(id: string, delayMs: number): void {
-    if (this.stopped) return;
+    if (this.stopped || this.mode !== "worker") return;
     const old = this.timers.get(id);
     if (old) clearTimeout(old);
     this.timers.set(
       id,
       setTimeout(() => {
         this.timers.delete(id);
-        void this.pollOnce(id).catch((e) => {
+        void this.pollTask(id, { fromWorker: true }).catch((e) => {
           this.log({ level: "error", msg: "pollOnce crashed", taskId: id, error: String(e) });
           void this.finish(id, "failed", { error: mkErr("CONFIG", `Internal error: ${String(e)}`, true) }, ["running"]);
         });
@@ -883,105 +1128,155 @@ export class Executor extends Emitter {
     return Math.max(1, base * (0.9 + this.random() * 0.2));
   }
 
-  private async pollOnce(id: string): Promise<void> {
-    if (this.stopped) return;
-    const rec = await this.store.get(id);
-    if (!rec || rec.status !== "running") {
+  private async pollTask(
+    id: string,
+    opts: { force?: boolean; leaseMs?: number; fromWorker: boolean },
+  ): Promise<{ task: Task | undefined; polled: boolean }> {
+    if (this.stopped) return { task: undefined, polled: false };
+    let rec = await this.store.get(id);
+    if (!rec) {
       this.cleanup(id);
-      return;
+      return { task: undefined, polled: false };
+    }
+    if (rec.status !== "running") {
+      this.cleanup(id);
+      return { task: toPublic(rec), polled: false };
     }
     const def = rec.capabilitySnapshot;
     const pol = resolvePolicy(def);
+    const now = this.now();
+    const pastDeadline = rec.deadlineAt !== undefined && now >= rec.deadlineAt;
+
+    if (!opts.fromWorker) {
+      if (!opts.force && !pastDeadline && rec.nextPollAt !== undefined && now < rec.nextPollAt) {
+        return { task: toPublic(rec), polled: false };
+      }
+      const leaseMs = Math.max(100, opts.leaseMs ?? Math.max(pol.pollTimeoutMs + 5_000, 30_000));
+      const claimLte = opts.force ? undefined : pastDeadline ? (rec.nextPollAt ?? now) : now;
+      const leaseUntil = Math.max(now, rec.nextPollAt ?? now) + leaseMs;
+      const claimed = await this.store.update(
+        id,
+        { nextPollAt: leaseUntil, updatedAt: now },
+        {
+          onlyIfStatusIn: ["running"],
+          ...(claimLte !== undefined ? { onlyIfNextPollAtLte: claimLte } : {}),
+        },
+      );
+      if (!claimed) {
+        const latest = await this.store.get(id);
+        return { task: latest ? toPublic(latest) : undefined, polled: false };
+      }
+      rec = claimed;
+    }
+
     let ctrl = this.controllers.get(id);
     if (!ctrl) this.controllers.set(id, (ctrl = new AbortController()));
     const signal = ctrl.signal;
 
-    if (rec.deadlineAt !== undefined && this.now() >= rec.deadlineAt) {
-      const remoteCancelled = await this.sendRemoteCancel(rec);
-      await this.finish(id, "failed", {
-        remoteCancelled,
-        error: mkErr("TIMEOUT", `Deadline of ${pol.deadlineMs}ms exceeded while the remote task was still running`, true, { retryable: true }),
-      }, ["running"]);
-      return;
-    }
+    const resultOf = async (known?: TaskRecord): Promise<{ task: Task | undefined; polled: boolean }> => {
+      if (opts.fromWorker || this.stopped) return { task: undefined, polled: true };
+      return { task: known ? toPublic(known) : await this.get(id), polled: true };
+    };
 
-    const { ctx, used } = this.makeCtx({ input: rec.input, taskId: rec.id, remoteId: rec.remoteId }, def);
-    const driver = this.driverOf(def);
-    if (!driver.poll) {
-      await this.finish(id, "failed", { error: mkErr("CONFIG", `Execution driver "${driver.name}" cannot poll`, true) }, ["running"]);
-      return;
-    }
-    let pr: PollResult;
     try {
-      pr = await driver.poll(execOf(def) as Record<string, unknown>, this.driverCtx(rec, pol, ctx, used, signal, pol.pollTimeoutMs));
-    } catch (e) {
-      await this.finish(id, "failed", { error: mkErr("CONFIG", (e as Error).message, true) }, ["running"]);
-      return;
-    }
-    if (signal.aborted || pr.kind === "aborted") return;
-
-    const ann = (e: TaskError, reply?: DriverReply) =>
-      reply ? annotate(e, def.errors, { scenario: rec.scenario, status: reply.status, text: redact(reply.text, used), json: reply.json }) : e;
-    if (pr.kind === "transient") {
-      await this.pollFailure(rec, pol, ann(pr.error, pr.reply), pr.retryAfterMs, pr.reply ? debugSnapshot(pr.reply, (x) => redact(x, used)) : undefined);
-      return;
-    }
-    if (pr.kind === "fatal") {
-      await this.finish(id, "failed", { ...(pr.reply ? { debug: debugSnapshot(pr.reply, (x) => redact(x, used)) } : {}), error: ann(pr.error, pr.reply) }, ["running"]);
-      return;
-    }
-    const res = pr.reply;
-    const s = res.status;
-    const debug = debugSnapshot(res, (x) => redact(x, used));
-    if (res.json === undefined) {
-      await this.pollFailure(rec, pol, mkErr("RESULT_INVALID", "Poll response is not JSON", true), undefined, debug);
-      return;
-    }
-
-    const st = def.completion.status!;
-    const rawStatus = extract(res.json, st.path);
-    if (rawStatus === undefined || rawStatus === null) {
-      await this.pollFailure(rec, pol, mkErr("RESULT_INVALID", `No status found at ${st.path}`, true), undefined, debug);
-      return;
-    }
-    const mapped = st.map[String(rawStatus)] ?? st.default;
-    if (!mapped) {
-      await this.finish(id, "failed", {
-        debug,
-        error: mkErr("RESULT_INVALID", `Unmapped remote status "${String(rawStatus)}" (add it to completion.status.map or set a default)`, true),
-      }, ["running"]);
-      return;
-    }
-
-    if (mapped === "running") {
-      let progress = rec.progress;
-      if (def.completion.progress) {
-        const p = Number(extract(res.json, def.completion.progress));
-        if (Number.isFinite(p)) progress = Math.min(1, Math.max(0, p));
+      if (rec.deadlineAt !== undefined && this.now() >= rec.deadlineAt) {
+        const remoteCancelled = await this.sendRemoteCancel(rec);
+        const done = await this.finish(id, "failed", {
+          remoteCancelled,
+          error: mkErr("TIMEOUT", `Deadline of ${pol.deadlineMs}ms exceeded while the remote task was still running`, true, { retryable: true }),
+        }, ["running"]);
+        return resultOf(done);
       }
-      const count = rec.pollCount + 1;
-      await this.save(id, { pollCount: count, pollFailures: 0, progress, debug, nextPollAt: this.now() + this.pollDelay(def, count) }, ["running"]);
-      this.schedulePoll(id, this.pollDelay(def, count));
-    } else if (mapped === "succeeded") {
-      await this.completeWithBody(rec, def, res.json, debug, used);
-    } else if (mapped === "unknown") {
-      const msg = def.completion.error ? extract(res.json, def.completion.error) : undefined;
-      await this.finish(id, "unknown", {
-        debug,
-        error: annotate(
-          mkErr("OUTCOME_UNKNOWN", msg !== undefined ? String(msg) : `Remote task reported unknown status "${String(rawStatus)}"`, "unknown"),
-          def.errors,
-          { scenario: rec.scenario, status: s, text: redact(res.text, used), json: res.json },
-        ),
-      }, ["running"]);
-    } else {
-      const msg = def.completion.error ? extract(res.json, def.completion.error) : undefined;
-      await this.finish(id, "failed", {
-        debug,
-        error: annotate(mkErr("REMOTE_TASK_FAILED", msg !== undefined ? String(msg) : "Remote task reported failure", true), def.errors, {
-          scenario: rec.scenario, status: s, text: redact(res.text, used), json: res.json,
-        }),
-      }, ["running"]);
+
+      const rctx = this.makeResolveCtx(rec, "poll");
+      const { ctx, used } = this.makeCtx({ input: rec.input, taskId: rec.id, remoteId: rec.remoteId }, def, rctx);
+      const driver = this.driverOf(def);
+      if (!driver.poll) {
+        const done = await this.finish(id, "failed", { error: mkErr("CONFIG", `Execution driver "${driver.name}" cannot poll`, true) }, ["running"]);
+        return resultOf(done);
+      }
+      let pr: PollResult;
+      try {
+        pr = await driver.poll(execOf(def) as Record<string, unknown>, this.driverCtx(rec, pol, ctx, used, signal, pol.pollTimeoutMs));
+      } catch (e) {
+        if (this.stopped || signal.aborted) return { task: undefined, polled: false };
+        const done = await this.finish(id, "failed", { error: mkErr("CONFIG", (e as Error).message, true) }, ["running"]);
+        return resultOf(done);
+      }
+      if (this.stopped || signal.aborted || pr.kind === "aborted") {
+        return { task: undefined, polled: false };
+      }
+
+      const ann = (e: TaskError, reply?: DriverReply) =>
+        reply ? annotate(e, def.errors, { scenario: rec.scenario, status: reply.status, text: redact(reply.text, used), json: reply.json }) : e;
+      if (pr.kind === "transient") {
+        await this.pollFailure(rec, pol, ann(pr.error, pr.reply), pr.retryAfterMs, pr.reply ? debugSnapshot(pr.reply, (x) => redact(x, used)) : undefined);
+        return resultOf();
+      }
+      if (pr.kind === "fatal") {
+        const done = await this.finish(id, "failed", { ...(pr.reply ? { debug: debugSnapshot(pr.reply, (x) => redact(x, used)) } : {}), error: ann(pr.error, pr.reply) }, ["running"]);
+        return resultOf(done);
+      }
+      const res = pr.reply;
+      const s = res.status;
+      const debug = debugSnapshot(res, (x) => redact(x, used));
+      if (res.json === undefined) {
+        await this.pollFailure(rec, pol, mkErr("RESULT_INVALID", "Poll response is not JSON", true), undefined, debug);
+        return resultOf();
+      }
+
+      const st = def.completion.status!;
+      const rawStatus = extract(res.json, st.path);
+      if (rawStatus === undefined || rawStatus === null) {
+        await this.pollFailure(rec, pol, mkErr("RESULT_INVALID", `No status found at ${st.path}`, true), undefined, debug);
+        return resultOf();
+      }
+      const mapped = st.map[String(rawStatus)] ?? st.default;
+      if (!mapped) {
+        const done = await this.finish(id, "failed", {
+          debug,
+          error: mkErr("RESULT_INVALID", `Unmapped remote status "${String(rawStatus)}" (add it to completion.status.map or set a default)`, true),
+        }, ["running"]);
+        return resultOf(done);
+      }
+
+      if (mapped === "running") {
+        let progress = rec.progress;
+        if (def.completion.progress) {
+          const p = Number(extract(res.json, def.completion.progress));
+          if (Number.isFinite(p)) progress = Math.min(1, Math.max(0, p));
+        }
+        const count = rec.pollCount + 1;
+        const delay = this.pollDelay(def, count);
+        const updated = await this.save(id, { pollCount: count, pollFailures: 0, progress, debug, nextPollAt: this.now() + delay }, ["running"]);
+        if (this.mode === "worker") this.schedulePoll(id, delay);
+        return resultOf(updated);
+      } else if (mapped === "succeeded") {
+        await this.completeWithBody(rec, def, res.json, debug, used);
+        return resultOf();
+      } else if (mapped === "unknown") {
+        const msg = def.completion.error ? extract(res.json, def.completion.error) : undefined;
+        const done = await this.finish(id, "unknown", {
+          debug,
+          error: annotate(
+            mkErr("OUTCOME_UNKNOWN", msg !== undefined ? String(msg) : `Remote task reported unknown status "${String(rawStatus)}"`, "unknown"),
+            def.errors,
+            { scenario: rec.scenario, status: s, text: redact(res.text, used), json: res.json },
+          ),
+        }, ["running"]);
+        return resultOf(done);
+      } else {
+        const msg = def.completion.error ? extract(res.json, def.completion.error) : undefined;
+        const done = await this.finish(id, "failed", {
+          debug,
+          error: annotate(mkErr("REMOTE_TASK_FAILED", msg !== undefined ? String(msg) : "Remote task reported failure", true), def.errors, {
+            scenario: rec.scenario, status: s, text: redact(res.text, used), json: res.json,
+          }),
+        }, ["running"]);
+        return resultOf(done);
+      }
+    } finally {
+      if (!opts.fromWorker) this.controllers.delete(id);
     }
   }
 
@@ -996,7 +1291,7 @@ export class Executor extends Emitter {
     }
     const delay = Math.max(retryAfterMs ?? 0, this.pollDelay(rec.capabilitySnapshot, rec.pollCount + failures));
     await this.save(rec.id, { pollFailures: failures, nextPollAt: this.now() + delay, ...(debug !== undefined ? { debug } : {}) }, ["running"]);
-    this.schedulePoll(rec.id, delay);
+    if (this.mode === "worker") this.schedulePoll(rec.id, delay);
   }
 
   // ───────────────────────── 结果 / 取消 / 状态写入 ─────────────────────────
@@ -1040,7 +1335,7 @@ export class Executor extends Emitter {
     result = redactDeep(result, used); // 上游若把密钥回显进结果，落库前打码
     if (this.artifacts.materializeOutput) {
       try {
-        result = await this.artifacts.materializeOutput(result, this.artifactCtx(rec, def, this.controllers.get(rec.id)?.signal));
+        result = await this.artifacts.materializeOutput(result, await this.artifactCtx(rec, def, this.controllers.get(rec.id)?.signal));
       } catch (e) {
         await this.finish(rec.id, "failed", {
           debug,
@@ -1068,7 +1363,8 @@ export class Executor extends Emitter {
     if (!driver?.cancel || !driver.supportsCancel(exec) || !rec.remoteId) return false;
     try {
       const pol = resolvePolicy(def);
-      const { ctx, used } = this.makeCtx({ input: rec.input, taskId: rec.id, remoteId: rec.remoteId }, def);
+      const rctx = this.makeResolveCtx(rec, "cancel");
+      const { ctx, used } = this.makeCtx({ input: rec.input, taskId: rec.id, remoteId: rec.remoteId }, def, rctx);
       return await driver.cancel(exec, this.driverCtx(rec, pol, ctx, used, new AbortController().signal, pol.cancelTimeoutMs));
     } catch (e) {
       this.log({ level: "warn", msg: "remote cancel failed", taskId: rec.id, error: String(e) });
@@ -1076,8 +1372,13 @@ export class Executor extends Emitter {
     }
   }
 
-  private async save(id: string, patch: Partial<Omit<TaskRecord, "id">>, onlyIfStatusIn?: TaskStatus[]): Promise<TaskRecord | undefined> {
-    const rec = await this.store.update(id, { ...patch, updatedAt: this.now() }, onlyIfStatusIn ? { onlyIfStatusIn } : undefined);
+  private async save(
+    id: string,
+    patch: Partial<Omit<TaskRecord, "id">>,
+    cond?: TaskStatus[] | StoreUpdateOptions,
+  ): Promise<TaskRecord | undefined> {
+    const opts: StoreUpdateOptions | undefined = Array.isArray(cond) ? { onlyIfStatusIn: cond } : cond;
+    const rec = await this.store.update(id, { ...patch, updatedAt: this.now() }, opts);
     if (rec) this.emitUpdate(rec);
     return rec;
   }

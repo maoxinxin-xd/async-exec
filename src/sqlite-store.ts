@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { closeSync, existsSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
 import { ClientRequestConflictError, StoreInUseError } from "./errors.js";
-import type { ListFilter, Store, TaskRecord, TaskStatus } from "./types.js";
+import type { ListFilter, Store, StoreUpdateOptions, TaskRecord, TaskStatus } from "./types.js";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   capability_snapshot TEXT NOT NULL,
   status TEXT NOT NULL,
   submitting INTEGER NOT NULL DEFAULT 0,
+  scope TEXT,
   input TEXT,
   client_request_id TEXT,
   remote_id TEXT,
@@ -33,6 +34,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(next_poll_at) WHERE status = 'running';
 `;
 
 // 去重键含场景：同一个 clientRequestId 在不同场景下是不同请求
@@ -50,6 +52,7 @@ const FIELDS: Array<[keyof TaskRecord, string, Kind]> = [
   ["capabilitySnapshot", "capability_snapshot", "json"],
   ["status", "status", "text"],
   ["submitting", "submitting", "bool"],
+  ["scope", "scope", "json"],
   ["input", "input", "json"],
   ["clientRequestId", "client_request_id", "text"],
   ["remoteId", "remote_id", "text"],
@@ -108,10 +111,16 @@ function isProcessAlive(pid: number): boolean {
 export interface SqliteStoreOptions {
   /** 数据库文件路径；":memory:" 表示内存库（不加锁） */
   path: string;
+  /** 是否以独占文件锁打开（默认 true，供 worker 模式防双开；无状态多实例模式可显式设为 false） */
+  exclusive?: boolean;
+}
+
+function sqliteJsonPath(key: string): string {
+  return `$."${key.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
 /**
- * 默认存储。单实例：对文件库使用 `<path>.lock` 独占，防止两个执行器同时操作同一个库（被占用时抛 StoreInUseError）。
+ * 默认存储。默认单实例（`exclusive: true`）：对文件库使用 `<path>.lock` 独占，防止两个 worker 执行器同时操作同一个库（被占用时抛 StoreInUseError）。
  */
 export class SqliteStore implements Store {
   private db: Database.Database;
@@ -119,7 +128,8 @@ export class SqliteStore implements Store {
 
   constructor(opts: SqliteStoreOptions | string) {
     const path = typeof opts === "string" ? opts : opts.path;
-    if (path !== ":memory:") this.acquireLock(`${path}.lock`);
+    const exclusive = typeof opts === "string" ? true : (opts.exclusive ?? true);
+    if (path !== ":memory:" && exclusive) this.acquireLock(`${path}.lock`);
     try {
       this.db = new Database(path);
       if (path !== ":memory:") this.db.pragma("journal_mode = WAL");
@@ -132,11 +142,12 @@ export class SqliteStore implements Store {
     }
   }
 
-  /** 旧库升级：补 scenario 列，并把去重索引换成含场景的版本 */
+  /** 旧库升级：补 scenario / resolution / scope 列，并更新去重索引 */
   private migrate(): void {
     const cols = this.db.prepare("PRAGMA table_info(tasks)").all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === "scenario")) this.db.exec("ALTER TABLE tasks ADD COLUMN scenario TEXT");
     if (!cols.some((c) => c.name === "resolution")) this.db.exec("ALTER TABLE tasks ADD COLUMN resolution TEXT");
+    if (!cols.some((c) => c.name === "scope")) this.db.exec("ALTER TABLE tasks ADD COLUMN scope TEXT");
     this.db.exec("DROP INDEX IF EXISTS uq_tasks_client_req");
     this.db.exec(INDEX_CLIENT_REQ);
   }
@@ -202,7 +213,7 @@ export class SqliteStore implements Store {
     return row ? fromRow(row) : undefined;
   }
 
-  update(id: string, patch: Partial<Omit<TaskRecord, "id">>, opts?: { onlyIfStatusIn?: TaskStatus[] }): TaskRecord | undefined {
+  update(id: string, patch: Partial<Omit<TaskRecord, "id">>, opts?: StoreUpdateOptions): TaskRecord | undefined {
     const sets: string[] = [];
     const vals: unknown[] = [];
     for (const [field, col, kind] of FIELDS) {
@@ -211,15 +222,26 @@ export class SqliteStore implements Store {
         vals.push(enc((patch as Record<string, unknown>)[field as string], kind));
       }
     }
-    if (!sets.length) return this.get(id);
     let where = "id = ?";
-    vals.push(id);
+    const whereVals: unknown[] = [id];
     const only = opts?.onlyIfStatusIn;
     if (only?.length) {
       where += ` AND status IN (${only.map(() => "?").join(",")})`;
-      vals.push(...only);
+      whereVals.push(...only);
     }
-    const info = this.db.prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE ${where}`).run(...vals);
+    if (opts?.onlyIfSubmitting !== undefined) {
+      where += " AND submitting = ?";
+      whereVals.push(opts.onlyIfSubmitting ? 1 : 0);
+    }
+    if (opts?.onlyIfNextPollAtLte !== undefined) {
+      where += " AND (next_poll_at IS NULL OR next_poll_at <= ?)";
+      whereVals.push(opts.onlyIfNextPollAtLte);
+    }
+    if (!sets.length) {
+      const row = this.db.prepare(`SELECT * FROM tasks WHERE ${where}`).get(...whereVals) as Record<string, unknown> | undefined;
+      return row ? fromRow(row) : undefined;
+    }
+    const info = this.db.prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE ${where}`).run(...vals, ...whereVals);
     return info.changes > 0 ? this.get(id) : undefined;
   }
 
@@ -246,6 +268,17 @@ export class SqliteStore implements Store {
       where.push("scenario = ?");
       vals.push(filter.scenario);
     }
+    if (filter.scope) {
+      const entries = Object.entries(filter.scope);
+      if (entries.length) {
+        where.push("scope IS NOT NULL");
+        for (const [k, v] of entries) {
+          const p = sqliteJsonPath(k);
+          where.push("json_type(scope, ?) = 'text' AND json_extract(scope, ?) = ?");
+          vals.push(p, p, v);
+        }
+      }
+    }
     if (filter.cursor) {
       const i = filter.cursor.indexOf("|");
       const ts = Number(filter.cursor.slice(0, i));
@@ -268,6 +301,16 @@ export class SqliteStore implements Store {
     const rows = this.db
       .prepare(`SELECT * FROM tasks WHERE status IN (${statuses.map(() => "?").join(",")}) ORDER BY created_at ASC, id ASC`)
       .all(...statuses) as Record<string, unknown>[];
+    return rows.map(fromRow);
+  }
+
+  listDue(now: number, limit = 50): TaskRecord[] {
+    const cap = Math.min(Math.max(limit, 1), 500);
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM tasks WHERE status = 'running' AND (next_poll_at IS NULL OR next_poll_at <= ?) ORDER BY coalesce(next_poll_at, 0) ASC, created_at ASC, id ASC LIMIT ?",
+      )
+      .all(now, cap) as Record<string, unknown>[];
     return rows.map(fromRow);
   }
 

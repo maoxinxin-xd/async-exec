@@ -2,6 +2,20 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/)，版本号遵循 [SemVer](https://semver.org/)（0.x 阶段次版本号可能包含不兼容变更）。
 
+## [0.5.0] — 2026-12-07
+
+### 新增 / Added
+
+- **任务级作用域 `TaskScope` 与多租户/多渠道动态解析**：
+  - `SubmitOptions`、`Task`、`TaskRecord`、`ArtifactHookContext`、`DriverContext` 与 `ListFilter` 均新增可选 `scope?: TaskScope`（`Record<string, string>`），随任务持久化，重启恢复或无状态轮询时保留；`MemoryStore` / `SqliteStore` / `PgStore` 全面支持 `scope` 落库与精确子集过滤。
+  - `SecretProvider` 向后兼容扩展为 `(name, ctx?: ResolveContext)`；`ExecutorOptions` 新增异步 `configProvider?: ConfigProvider`（优先级：`configProvider > capabilityConfig > config > Schema default`），动态返回的值同样经过 Schema 强校验，动态密钥自动纳入 `redact` 脱敏。
+  - `ExecutorOptions` 新增 `concurrencyKey` 支持按租户/渠道拆分并发槽位（`worker` 模式）。
+  - `httpDriver` 与 `ExecutorOptions` 新增出站安全钩子 `validateUrl?: UrlValidator`（用于防 SSRF：拦截私网/非 HTTPS 地址，直接返回 fatal `CONFIG` 错误、不重试、不进 `unknown`）。
+- **无状态多实例模式（`mode: "stateless"`）**：
+  - `ExecutorOptions.mode?: "worker" | "stateless"`：无状态模式下不抢占进程内独占锁、不启后台定时器，适配多实例 Serverless / CloudRun 网关。
+  - `Executor` 新增显式步进 API：`submitNow()`（无状态立即提交）、`pollOnce()`（带 `nextPollAt` 节流与原子 CAS 租约的按需懒轮询）、`sweepDueTasks()`（供定时触发器使用的兜底巡检，含超时卡死 `submitting` 任务的 `unknown` 安全收敛）。
+  - `Store.update()` 新增可选原子条件 `onlyIfSubmitting` 与 `onlyIfNextPollAtLte`，新增可选 `Store.listDue()`；`PgStoreOptions` / `SqliteStoreOptions` 新增 `exclusive?: boolean`（默认 `true`），全部纳入 `store-conformance` 测试套件。
+
 ## [0.4.0] — 2026-12-04
 
 ### 新增 / Added

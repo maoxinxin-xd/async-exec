@@ -1,6 +1,14 @@
-import type { ListFilter, Store, TaskRecord, TaskStatus } from "./types.js";
+import type { ListFilter, Store, StoreUpdateOptions, TaskRecord, TaskScope, TaskStatus } from "./types.js";
 import { ClientRequestConflictError } from "./errors.js";
 import { clone } from "./util.js";
+
+function matchesScope(recScope: TaskScope | undefined, filterScope: TaskScope | undefined): boolean {
+  if (!filterScope) return true;
+  const entries = Object.entries(filterScope);
+  if (!entries.length) return true;
+  if (!recScope) return false;
+  return entries.every(([k, v]) => recScope[k] === v);
+}
 
 /**
  * 内存存储（可移植：浏览器沙箱、测试）。语义与 SqliteStore 一致：条件更新、按场景去重、游标分页、按完成时间清理。
@@ -22,10 +30,12 @@ export class MemoryStore implements Store {
     return r ? clone(r) : undefined;
   }
 
-  update(id: string, patch: Partial<Omit<TaskRecord, "id">>, opts?: { onlyIfStatusIn?: TaskStatus[] }): TaskRecord | undefined {
+  update(id: string, patch: Partial<Omit<TaskRecord, "id">>, opts?: StoreUpdateOptions): TaskRecord | undefined {
     const cur = this.rows.get(id);
     if (!cur) return undefined;
     if (opts?.onlyIfStatusIn?.length && !opts.onlyIfStatusIn.includes(cur.status)) return undefined;
+    if (opts?.onlyIfSubmitting !== undefined && cur.submitting !== opts.onlyIfSubmitting) return undefined;
+    if (opts?.onlyIfNextPollAtLte !== undefined && cur.nextPollAt !== undefined && cur.nextPollAt > opts.onlyIfNextPollAtLte) return undefined;
     const next = { ...cur } as Record<string, unknown>;
     for (const [k, v] of Object.entries(patch)) {
       if (v === undefined) delete next[k]; // 与 SQLite 写 NULL 一致：读回来就是“没有”
@@ -52,7 +62,13 @@ export class MemoryStore implements Store {
       cur = { ts, id: filter.cursor.slice(i + 1) };
     }
     const all = [...this.rows.values()]
-      .filter((r) => (!ss || ss.includes(r.status)) && (!filter.capabilityId || r.capabilityId === filter.capabilityId) && (!filter.scenario || r.scenario === filter.scenario))
+      .filter(
+        (r) =>
+          (!ss || ss.includes(r.status)) &&
+          (!filter.capabilityId || r.capabilityId === filter.capabilityId) &&
+          (!filter.scenario || r.scenario === filter.scenario) &&
+          matchesScope(r.scope, filter.scope),
+      )
       .filter((r) => !cur || r.createdAt < cur.ts || (r.createdAt === cur.ts && r.id < cur.id))
       .sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
     const limit = Math.min(Math.max(filter.limit ?? 50, 1), 500);
@@ -65,6 +81,15 @@ export class MemoryStore implements Store {
     return [...this.rows.values()]
       .filter((r) => statuses.includes(r.status))
       .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1))
+      .map(clone);
+  }
+
+  listDue(now: number, limit = 50): TaskRecord[] {
+    const cap = Math.min(Math.max(limit, 1), 500);
+    return [...this.rows.values()]
+      .filter((r) => r.status === "running" && (r.nextPollAt === undefined || r.nextPollAt <= now))
+      .sort((a, b) => (a.nextPollAt ?? 0) - (b.nextPollAt ?? 0) || a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .slice(0, cap)
       .map(clone);
   }
 

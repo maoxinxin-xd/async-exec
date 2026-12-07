@@ -1,12 +1,12 @@
 import { ClientRequestConflictError, StoreInUseError } from "./errors.js";
-import type { ListFilter, Store, TaskRecord, TaskStatus } from "./types.js";
+import type { ListFilter, Store, StoreUpdateOptions, TaskRecord, TaskStatus } from "./types.js";
 
 /** 能执行参数化查询的对象（pg.Pool / pg.Client 都满足） */
 export interface PgQueryable {
   query(text: string, values?: unknown[]): Promise<{ rows: Array<Record<string, unknown>>; rowCount?: number | null }>;
 }
 
-/** 连接池：PgStore 需要一个专用连接持有 advisory lock。`pg.Pool` 直接满足。 */
+/** 连接池：默认 `exclusive: true` 时 PgStore 需要一个专用连接持有 advisory lock。`pg.Pool` 直接满足。 */
 export interface PgPoolLike extends PgQueryable {
   connect(): Promise<PgQueryable & { release(err?: Error | boolean): void }>;
 }
@@ -14,10 +14,12 @@ export interface PgPoolLike extends PgQueryable {
 export interface PgStoreOptions {
   /** 连接池，由调用方创建和关闭（PgStore.close() 不会关闭它） */
   pool: PgPoolLike;
-  /** 表名，缺省 async_exec_tasks。同一张表同一时间只能被一个执行器使用 */
+  /** 表名，缺省 async_exec_tasks */
   table?: string;
   /** schema，缺省 public */
   schema?: string;
+  /** 是否持有 PG advisory lock 独占该表（默认 true，供 worker 模式防双开；无状态多实例模式设为 false） */
+  exclusive?: boolean;
 }
 
 type Kind = "text" | "json" | "bool" | "int" | "bigint" | "float";
@@ -29,6 +31,7 @@ const FIELDS: Array<[keyof TaskRecord, string, Kind, string]> = [
   ["capabilitySnapshot", "capability_snapshot", "json", "json NOT NULL"],
   ["status", "status", "text", "text NOT NULL"],
   ["submitting", "submitting", "bool", "boolean NOT NULL DEFAULT false"],
+  ["scope", "scope", "json", "json"],
   ["input", "input", "json", "json"],
   ["clientRequestId", "client_request_id", "text", "text"],
   ["remoteId", "remote_id", "text", "text"],
@@ -104,16 +107,17 @@ export class PgStore implements Store {
 
   private constructor(
     private readonly pool: PgPoolLike,
-    private readonly lockConn: PgQueryable & { release(err?: Error | boolean): void },
+    private readonly lockConn: (PgQueryable & { release(err?: Error | boolean): void }) | undefined,
     private readonly lockKey: string,
     private readonly t: string,
     private readonly uqIndex: string,
   ) {}
 
-  /** 打开（必要时建表），并独占这张表 */
+  /** 打开（必要时建表/迁表），默认独占这张表（exclusive: false 时不加 advisory lock，供无状态多实例共享） */
   static async open(opts: PgStoreOptions): Promise<PgStore> {
     const table = opts.table ?? "async_exec_tasks";
     const schema = opts.schema ?? "public";
+    const exclusive = opts.exclusive ?? true;
     for (const [what, v] of [["table", table], ["schema", schema]] as const) {
       if (!IDENT.test(v)) throw new Error(`PgStore: invalid ${what} name "${v}" (lowercase letters, digits and _, max 63 chars)`);
     }
@@ -122,30 +126,36 @@ export class PgStore implements Store {
     const lockKey = `async-exec:${schema}.${table}`;
 
     const conn = await opts.pool.connect();
+    let locked = false;
     try {
-      const { rows } = await conn.query("SELECT pg_try_advisory_lock(hashtext($1)) AS ok", [lockKey]);
-      if (rows[0]?.ok !== true) {
-        throw new StoreInUseError(`PgStore: ${schema}.${table} is already used by another executor. async-exec supports a single executor per store.`);
+      if (exclusive) {
+        const { rows } = await conn.query("SELECT pg_try_advisory_lock(hashtext($1)) AS ok", [lockKey]);
+        if (rows[0]?.ok !== true) {
+          throw new StoreInUseError(`PgStore: ${schema}.${table} is already used by another executor. async-exec supports a single executor per store.`);
+        }
+        locked = true;
       }
-      try {
-        await conn.query(`CREATE TABLE IF NOT EXISTS ${t} (
-          id text COLLATE "C" PRIMARY KEY,
-          ${FIELDS.map(([, col, , def]) => `${col} ${def}`).join(",\n          ")}
-        )`);
-        await conn.query(`CREATE INDEX IF NOT EXISTS "${table}_status_idx" ON ${t} (status)`);
-        await conn.query(`CREATE INDEX IF NOT EXISTS "${table}_created_idx" ON ${t} (created_at DESC, id DESC)`);
-        await conn.query(`CREATE INDEX IF NOT EXISTS "${table}_finished_idx" ON ${t} (finished_at) WHERE finished_at IS NOT NULL`);
-        // 去重键含场景：同一个 clientRequestId 在不同场景下是不同请求
-        await conn.query(
-          `CREATE UNIQUE INDEX IF NOT EXISTS "${uqIndex}" ON ${t} (capability_id, coalesce(scenario, ''), client_request_id) WHERE client_request_id IS NOT NULL`,
-        );
-      } catch (e) {
-        await conn.query("SELECT pg_advisory_unlock(hashtext($1))", [lockKey]).catch(() => undefined);
-        throw e;
-      }
+      await conn.query(`CREATE TABLE IF NOT EXISTS ${t} (
+        id text COLLATE "C" PRIMARY KEY,
+        ${FIELDS.map(([, col, , def]) => `${col} ${def}`).join(",\n        ")}
+      )`);
+      await conn.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS scope json`);
+      await conn.query(`CREATE INDEX IF NOT EXISTS "${table}_status_idx" ON ${t} (status)`);
+      await conn.query(`CREATE INDEX IF NOT EXISTS "${table}_created_idx" ON ${t} (created_at DESC, id DESC)`);
+      await conn.query(`CREATE INDEX IF NOT EXISTS "${table}_finished_idx" ON ${t} (finished_at) WHERE finished_at IS NOT NULL`);
+      await conn.query(`CREATE INDEX IF NOT EXISTS "${table}_due_idx" ON ${t} (next_poll_at) WHERE status = 'running'`);
+      // 去重键含场景：同一个 clientRequestId 在不同场景下是不同请求
+      await conn.query(
+        `CREATE UNIQUE INDEX IF NOT EXISTS "${uqIndex}" ON ${t} (capability_id, coalesce(scenario, ''), client_request_id) WHERE client_request_id IS NOT NULL`,
+      );
     } catch (e) {
+      if (locked) await conn.query("SELECT pg_advisory_unlock(hashtext($1))", [lockKey]).catch(() => undefined);
       conn.release();
       throw e;
+    }
+    if (!exclusive) {
+      conn.release();
+      return new PgStore(opts.pool, undefined, lockKey, t, uqIndex);
     }
     return new PgStore(opts.pool, conn, lockKey, t, uqIndex);
   }
@@ -176,7 +186,7 @@ export class PgStore implements Store {
     return rows[0] ? fromRow(rows[0]) : undefined;
   }
 
-  async update(id: string, patch: Partial<Omit<TaskRecord, "id">>, opts?: { onlyIfStatusIn?: TaskStatus[] }): Promise<TaskRecord | undefined> {
+  async update(id: string, patch: Partial<Omit<TaskRecord, "id">>, opts?: StoreUpdateOptions): Promise<TaskRecord | undefined> {
     const sets: string[] = [];
     const vals: unknown[] = [id];
     for (const [field, col, kind] of FIELDS) {
@@ -190,6 +200,14 @@ export class PgStore implements Store {
     if (only?.length) {
       vals.push(only);
       where += ` AND status = ANY($${vals.length}::text[])`;
+    }
+    if (opts?.onlyIfSubmitting !== undefined) {
+      vals.push(opts.onlyIfSubmitting);
+      where += ` AND submitting = $${vals.length}`;
+    }
+    if (opts?.onlyIfNextPollAtLte !== undefined) {
+      vals.push(opts.onlyIfNextPollAtLte);
+      where += ` AND (next_poll_at IS NULL OR next_poll_at <= $${vals.length})`;
     }
     // 单条 UPDATE：比较状态与写入在同一语句里，并发时后到者会在新版本上重新判断条件
     const sql = sets.length
@@ -222,6 +240,10 @@ export class PgStore implements Store {
       vals.push(filter.scenario);
       where.push(`scenario = $${vals.length}`);
     }
+    if (filter.scope && Object.keys(filter.scope).length) {
+      vals.push(JSON.stringify(filter.scope));
+      where.push(`scope IS NOT NULL AND scope::jsonb @> $${vals.length}::jsonb`);
+    }
     if (filter.cursor) {
       const i = filter.cursor.indexOf("|");
       const ts = Number(filter.cursor.slice(0, i));
@@ -246,6 +268,15 @@ export class PgStore implements Store {
     return rows.map(fromRow);
   }
 
+  async listDue(now: number, limit = 50): Promise<TaskRecord[]> {
+    const cap = Math.min(Math.max(limit, 1), 500);
+    const { rows } = await this.q(
+      `SELECT ${SELECT_COLS} FROM ${this.t} WHERE status = 'running' AND (next_poll_at IS NULL OR next_poll_at <= $1) ORDER BY coalesce(next_poll_at, 0) ASC, created_at ASC, id ASC LIMIT $2`,
+      [now, cap],
+    );
+    return rows.map(fromRow);
+  }
+
   async deleteFinishedBefore(ts: number): Promise<number> {
     const r = await this.q(`DELETE FROM ${this.t} WHERE finished_at IS NOT NULL AND finished_at < $1 AND status <> 'unknown'`, [ts]);
     return r.rowCount ?? 0;
@@ -255,6 +286,7 @@ export class PgStore implements Store {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    if (!this.lockConn) return;
     try {
       await this.lockConn.query("SELECT pg_advisory_unlock(hashtext($1))", [this.lockKey]);
       this.lockConn.release();

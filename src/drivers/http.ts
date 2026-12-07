@@ -1,19 +1,40 @@
 import { classifyPollStatus, classifySubmitStatus, taskError, type Driver, type DriverContext, type DriverReply, type PollResult, type SubmitResult } from "../driver.js";
 import { buildRequest, classifyFetchError, parseRetryAfter, send, type HttpResult } from "../http.js";
-import type { HttpRequestDef, PollDef } from "../types.js";
+import type { HttpRequestDef, MaybePromise, PollDef } from "../types.js";
 import { isPlainObject } from "../util.js";
 
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 
 const toReply = (r: HttpResult): DriverReply => ({ status: r.status, text: r.text, json: r.json });
 
+/** 出站 URL 安全校验钩子（如防 SSRF：限制仅 https、拦截私网/回环 IP）。抛出异常即阻断本次请求并返回 fatal CONFIG 错误。 */
+export type UrlValidator = (url: URL, ctx: DriverContext) => MaybePromise<void>;
+
+export interface HttpDriverOptions {
+  fetch?: typeof fetch;
+  /** 发请求前校验最终渲染出的 URL；抛错时直接阻断请求、不重试、不进 unknown */
+  validateUrl?: UrlValidator;
+}
+
 /**
  * 官方 driver：HTTP。
  * execution: { driver?: "http", submit: HttpRequestDef, poll?: PollDef, cancel?: HttpRequestDef }
  * （顶层 `http: {…}` 是它的简写）
  */
-export function httpDriver(opts: { fetch?: typeof fetch } = {}): Driver {
+export function httpDriver(opts: HttpDriverOptions = {}): Driver {
   const fetchImpl = (): typeof fetch => opts.fetch ?? globalThis.fetch;
+
+  const checkUrl = async (rawUrl: string, ctx: DriverContext): Promise<string | undefined> => {
+    if (!opts.validateUrl) return undefined;
+    try {
+      const parsed = new URL(rawUrl);
+      await opts.validateUrl(parsed, ctx);
+      return undefined;
+    } catch (err) {
+      const msg = (err as { message?: string })?.message ?? String(err);
+      return ctx.redact(`URL blocked by validateUrl: ${msg}`);
+    }
+  };
 
   const checkReq = (name: string, r: unknown, p: string[]) => {
     if (!isPlainObject(r)) return void p.push(`${name} is required`);
@@ -74,6 +95,8 @@ export function httpDriver(opts: { fetch?: typeof fetch } = {}): Driver {
       const pol = ctx.policy;
       const extra = pol.idempotencyKeyHeader ? { [pol.idempotencyKeyHeader]: ctx.taskId } : {};
       const req = await buildRequest(exec.submit as HttpRequestDef, ctx.template, extra);
+      const blocked = await checkUrl(req.url, ctx);
+      if (blocked) return { kind: "fatal", error: taskError("CONFIG", blocked, false) };
       let res: HttpResult;
       try {
         res = await send(req, fetchImpl(), AbortSignal.any([ctx.signal, AbortSignal.timeout(ctx.timeoutMs)]));
@@ -87,6 +110,8 @@ export function httpDriver(opts: { fetch?: typeof fetch } = {}): Driver {
 
     async poll(exec, ctx): Promise<PollResult> {
       const req = await buildRequest(exec.poll as HttpRequestDef, ctx.template);
+      const blocked = await checkUrl(req.url, ctx);
+      if (blocked) return { kind: "fatal", error: taskError("CONFIG", blocked, true) };
       let res: HttpResult;
       try {
         res = await send(req, fetchImpl(), AbortSignal.any([ctx.signal, AbortSignal.timeout(ctx.timeoutMs)]));
@@ -101,6 +126,8 @@ export function httpDriver(opts: { fetch?: typeof fetch } = {}): Driver {
 
     async cancel(exec, ctx) {
       const req = await buildRequest(exec.cancel as HttpRequestDef, ctx.template);
+      const blocked = await checkUrl(req.url, ctx);
+      if (blocked) throw new Error(blocked);
       const res = await send(req, fetchImpl(), AbortSignal.timeout(ctx.timeoutMs));
       return res.status >= 200 && res.status < 300;
     },

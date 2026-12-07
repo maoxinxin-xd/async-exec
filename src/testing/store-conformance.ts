@@ -74,6 +74,7 @@ export function storeConformanceCases(): StoreConformanceCase[] {
         const full = sampleRecord("t-full", {
           status: "unknown",
           submitting: true,
+          scope: { tenantId: "u_1", channelId: "ch_a", "a.b": "dot" },
           clientRequestId: "req-1",
           remoteId: "remote-1",
           progress: 0.5,
@@ -108,7 +109,7 @@ export function storeConformanceCases(): StoreConformanceCase[] {
         assert.equal(await s.get("nope"), undefined);
         await s.insert(sampleRecord("t-min", { scenario: undefined }));
         const got = (await s.get("t-min"))!;
-        for (const k of ["scenario", "clientRequestId", "remoteId", "progress", "result", "error", "remoteCancelled", "resolution", "debug", "nextPollAt", "deadlineAt", "startedAt", "finishedAt"]) {
+        for (const k of ["scenario", "scope", "clientRequestId", "remoteId", "progress", "result", "error", "remoteCancelled", "resolution", "debug", "nextPollAt", "deadlineAt", "startedAt", "finishedAt"]) {
           assert.ok(!(k in got), `${k} should be absent, got ${JSON.stringify((got as unknown as Record<string, unknown>)[k])}`);
         }
         assert.equal(got.submitting, false);
@@ -303,6 +304,60 @@ export function storeConformanceCases(): StoreConformanceCase[] {
         assert.equal(await s.deleteFinishedBefore(BASE + 10), 1);
         assert.deepEqual(ids(await s.listByStatuses(["succeeded", "failed", "cancelled", "running", "unknown"])).sort(), ["d-edge", "d-new", "d-open", "d-unknown"]);
         assert.equal(await s.deleteFinishedBefore(BASE + 10), 0);
+      },
+    },
+    {
+      name: "list：按 scope 子集精确过滤（空对象不过滤，支持特殊字符键）",
+      async run(s) {
+        await s.insert(sampleRecord("sc-1", { createdAt: BASE + 1, scope: { tenantId: "t1", channelId: "c1" } }));
+        await s.insert(sampleRecord("sc-2", { createdAt: BASE + 2, scope: { tenantId: "t1", channelId: "c2", "x.y": "v" } }));
+        await s.insert(sampleRecord("sc-3", { createdAt: BASE + 3, scope: { tenantId: "t2", channelId: "c1" } }));
+        await s.insert(sampleRecord("sc-4", { createdAt: BASE + 4 }));
+        assert.deepEqual(ids((await s.list({ scope: { tenantId: "t1" } })).items), ["sc-2", "sc-1"]);
+        assert.deepEqual(ids((await s.list({ scope: { tenantId: "t1", channelId: "c2" } })).items), ["sc-2"]);
+        assert.deepEqual(ids((await s.list({ scope: { "x.y": "v" } })).items), ["sc-2"]);
+        assert.deepEqual(ids((await s.list({ scope: { tenantId: "t3" } })).items), []);
+        assert.deepEqual(ids((await s.list({ scope: {} })).items), ["sc-4", "sc-3", "sc-2", "sc-1"]);
+      },
+    },
+    {
+      name: "update：onlyIfSubmitting 与 onlyIfNextPollAtLte 原子条件（含并发抢占）",
+      async run(s, { parallelism }) {
+        await s.insert(sampleRecord("cas-sub", { status: "pending", submitting: false }));
+        const subRace = await settleAll(
+          Array.from({ length: parallelism }, () => () => s.update("cas-sub", { submitting: true }, { onlyIfStatusIn: ["pending"], onlyIfSubmitting: false })),
+        );
+        assert.equal(subRace.errors.length, 0);
+        assert.equal(subRace.ok.filter(Boolean).length, 1, "exactly one submit claim must win");
+
+        await s.insert(sampleRecord("cas-poll", { status: "running", nextPollAt: BASE + 1000 }));
+        assert.equal(
+          await s.update("cas-poll", { nextPollAt: BASE + 30_000 }, { onlyIfStatusIn: ["running"], onlyIfNextPollAtLte: BASE + 999 }),
+          undefined,
+        );
+        const pollRace = await settleAll(
+          Array.from({ length: parallelism }, () => () => s.update("cas-poll", { nextPollAt: BASE + 30_000 }, { onlyIfStatusIn: ["running"], onlyIfNextPollAtLte: BASE + 1000 })),
+        );
+        assert.equal(pollRace.errors.length, 0);
+        assert.equal(pollRace.ok.filter(Boolean).length, 1, "exactly one poll lease must win");
+
+        // nextPollAt 为 undefined 时也应满足 onlyIfNextPollAtLte
+        await s.insert(sampleRecord("cas-null", { status: "running", nextPollAt: undefined }));
+        const won = await s.update("cas-null", { nextPollAt: BASE + 5000 }, { onlyIfStatusIn: ["running"], onlyIfNextPollAtLte: BASE });
+        assert.equal(won?.nextPollAt, BASE + 5000);
+      },
+    },
+    {
+      name: "listDue：若实现，则只返回到期 running 任务并按 nextPollAt 升序",
+      async run(s) {
+        if (!s.listDue) return;
+        await s.insert(sampleRecord("due-1", { status: "running", nextPollAt: BASE + 200, createdAt: BASE + 1 }));
+        await s.insert(sampleRecord("due-2", { status: "running", nextPollAt: BASE + 100, createdAt: BASE + 2 }));
+        await s.insert(sampleRecord("due-3", { status: "running", nextPollAt: undefined, createdAt: BASE + 3 }));
+        await s.insert(sampleRecord("due-future", { status: "running", nextPollAt: BASE + 900, createdAt: BASE + 4 }));
+        await s.insert(sampleRecord("due-done", { status: "succeeded", nextPollAt: BASE + 10, finishedAt: BASE + 10 }));
+        assert.deepEqual(ids(await s.listDue(BASE + 500, 10)), ["due-3", "due-2", "due-1"]);
+        assert.deepEqual(ids(await s.listDue(BASE + 500, 2)), ["due-3", "due-2"]);
       },
     },
     {

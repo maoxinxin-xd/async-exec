@@ -12,8 +12,8 @@ import { isPlainObject } from "./util.js";
 export interface TemplateContext {
   vars: Record<string, unknown>;
   secret: (name: string) => Promise<string>;
-  /** 部署期配置（已按声明解析、转型）。未声明/未提供的名字返回 undefined。 */
-  config?: (name: string) => unknown;
+  /** 部署期配置（已按声明解析、转型）。未声明/未提供的名字返回 undefined；支持同步或异步返回。 */
+  config?: (name: string) => unknown | Promise<unknown>;
   /** 插值时对值做 encodeURIComponent（用于 URL） */
   encode?: boolean;
 }
@@ -22,7 +22,7 @@ const OMIT = Symbol("omit");
 
 async function resolveRef(ref: Ref, ctx: TemplateContext): Promise<unknown> {
   if (ref.kind === "config") {
-    const v = ctx.config?.(ref.name);
+    const v = await ctx.config?.(ref.name);
     if (v === undefined) {
       if (ref.optional) return OMIT;
       throw new TemplateError(`Missing value for {{config.${ref.name}}} (not provided and no default)`);

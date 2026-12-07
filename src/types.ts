@@ -57,6 +57,9 @@ export interface TaskError {
   details?: unknown;
 }
 
+/** 任务级非敏感路由/租户上下文（如 `{ tenantId, channelId, region }`）。随任务持久化，严禁放明文密钥。 */
+export type TaskScope = Record<string, string>;
+
 /** 对外的任务视图 */
 export interface Task {
   id: string;
@@ -65,6 +68,8 @@ export interface Task {
   scenario?: string;
   capabilityVersion: string;
   status: TaskStatus;
+  /** 提交时附带的非敏感作用域（如租户/渠道引用） */
+  scope?: TaskScope;
   /** 补全默认值、并合入场景 `fixed` 之后的最终入参（校验失败时为原始入参） */
   input: unknown;
   remoteId?: string;
@@ -393,6 +398,8 @@ export interface CapabilityDef {
 export interface SubmitOptions {
   /** 同一能力下相同的 clientRequestId 重复提交，返回已有任务 */
   clientRequestId?: string;
+  /** 非敏感路由/租户引用（如 `{ tenantId, channelId }`），随任务落库，重启恢复或无状态轮询时保留；严禁放明文密钥 */
+  scope?: TaskScope;
 }
 
 // ───────────────────────── 存储层 ─────────────────────────
@@ -408,6 +415,8 @@ export interface TaskRecord {
   status: TaskStatus;
   /** true = 正在发送提交请求；崩溃恢复时据此判断“是否可能已发出” */
   submitting: boolean;
+  /** 提交时附带的非敏感作用域（如租户/渠道引用） */
+  scope?: TaskScope;
   input: unknown;
   clientRequestId?: string;
   remoteId?: string;
@@ -435,17 +444,28 @@ export interface ListFilter {
   status?: TaskStatus | TaskStatus[];
   capabilityId?: string;
   scenario?: string;
+  /** 作用域子集匹配：过滤出 `rec.scope` 包含该对象全部键值对的任务 */
+  scope?: TaskScope;
   limit?: number; // 默认 50，最大 500
   cursor?: string;
+}
+
+export interface StoreUpdateOptions {
+  onlyIfStatusIn?: TaskStatus[];
+  /** 原子检查当前 submitting 标志，防止多实例并发重复提交 */
+  onlyIfSubmitting?: boolean;
+  /** 原子检查当前 `nextPollAt === undefined || nextPollAt <= ts`，防止多实例并发重复轮询 */
+  onlyIfNextPollAtLte?: number;
 }
 
 /**
  * 任务存储。内置 MemoryStore / SqliteStore / PgStore；自己实现时用 `@miragari/async-exec/testing` 的
  * `runStoreConformance()` 验证，下面每一条都有对应用例。
  *
- * **单实例**：一个存储同一时间只能由一个执行器使用。执行器启动时会接管存储里所有未完成的任务（崩溃恢复），
- * 两个执行器共用一个存储会重复轮询、甚至把对方正在提交的任务判成 unknown。持久化的实现应在打开时独占
+ * **默认单实例（worker 模式）**：一个存储同一时间只能由一个 worker 执行器使用。执行器启动时会接管存储里所有未完成的任务（崩溃恢复），
+ * 两个 worker 执行器共用一个存储会重复轮询、甚至把对方正在提交的任务判成 unknown。持久化的实现在默认 `exclusive: true` 下打开即独占
  * （SqliteStore：锁文件；PgStore：advisory lock），被占用时抛 `StoreInUseError`。
+ * 在 `stateless` 多实例无状态模式下，可显式关闭独占锁，并通过 `update()` 的原子 CAS 条件协调并发步进。
  *
  * 契约：
  * - 读出的记录是**副本**：调用方改它不影响存储；`insert` 之后再改传入的对象也不影响存储。
@@ -459,13 +479,13 @@ export interface Store {
   insert(rec: TaskRecord): MaybePromise<void>;
   get(id: string): MaybePromise<TaskRecord | undefined>;
   /**
-   * 条件更新，必须是原子的（比较状态与写入不可被打断）：onlyIfStatusIn 不满足（含任务不存在）时返回 undefined，且不写入；
+   * 条件更新，必须是原子的（比较条件与写入不可被打断）：opts 任一条件不满足（含任务不存在）时返回 undefined，且不写入；
    * 成功返回更新后的完整记录。patch 里值为 `undefined` 的字段表示**清空**该字段；patch 里没有的字段不变。
    */
   update(
     id: string,
     patch: Partial<Omit<TaskRecord, "id">>,
-    opts?: { onlyIfStatusIn?: TaskStatus[] },
+    opts?: StoreUpdateOptions,
   ): MaybePromise<TaskRecord | undefined>;
   /** 按去重键查找；scenario 缺省与空串等价 */
   findByClientRequestId(capabilityId: string, key: string, scenario?: string): MaybePromise<TaskRecord | undefined>;
@@ -477,6 +497,11 @@ export interface Store {
   /** 按状态取全部（崩溃恢复用），按 createdAt 升序、同时间按 id 升序 */
   listByStatuses(statuses: TaskStatus[]): MaybePromise<TaskRecord[]>;
   /**
+   * 可选优化：按到期时间查询待轮询的 `running` 任务（`nextPollAt === undefined || nextPollAt <= now`），
+   * 按 `nextPollAt ?? 0` 升序、同时间按 `createdAt` / `id` 升序。未实现时执行器回落到 `listByStatuses(["running"])`。
+   */
+  listDue?(now: number, limit?: number): MaybePromise<TaskRecord[]>;
+  /**
    * 过期清理：删除 finishedAt 早于 ts 的任务，返回删除数。没有 finishedAt 的任务不删；
    * **status 为 unknown 的任务不删**——它们在 resolve() 给出结论之前是对账依据（resolve 会把 finishedAt 更新为对账时间）。
    */
@@ -487,12 +512,25 @@ export interface Store {
 
 // ───────────────────────── 钩子 / 注入 ─────────────────────────
 
-export type SecretProvider = (name: string) => MaybePromise<string | undefined>;
+/** 动态解析密钥或部署期配置时的上下文 */
+export interface ResolveContext {
+  /** verifySecrets() 启动预检时无具体任务，此时为空 */
+  taskId?: string;
+  capabilityId: string;
+  scenario?: string;
+  scope?: TaskScope;
+  phase?: "submit" | "poll" | "cancel" | "artifact";
+}
+
+export type SecretProvider = (name: string, ctx?: ResolveContext) => MaybePromise<string | undefined>;
+export type ConfigProvider = (name: string, ctx: ResolveContext) => MaybePromise<ConfigValue | undefined>;
 
 export interface ArtifactHookContext {
   taskId: string;
   capabilityId: string;
   scenario?: string;
+  /** 提交时附带的非敏感作用域（可用于按租户路径归档产物） */
+  scope?: TaskScope;
   /** 目标能力使用的执行驱动名（如 "http" / "x-mivo" / "x-workflow"） */
   driver: string;
   /** 按能力声明解析出的部署期配置快照（不含密钥） */

@@ -88,6 +88,46 @@ if (!url) {
         assert.equal((await b.get("x"))!.input, null);
       }));
 
+    it("exclusive: false 允许多个无状态实例共享同一张表，并发 pollOnce 仅查上游一次", () =>
+      withTable(async (table, track) => {
+        const s1 = track(await PgStore.open({ pool, table, exclusive: false }));
+        const s2 = track(await PgStore.open({ pool, table, exclusive: false }));
+        let clock = 1_796_192_000_000;
+        let polls = 0;
+        const cap = defineCapability({
+          id: "pg.stateless",
+          version: "1",
+          input: { type: "object", properties: { p: { type: "string" } }, required: ["p"] },
+          http: {
+            submit: { method: "POST", url: "https://pg.example.com/jobs", body: { p: "{{input.p}}" } },
+            poll: { method: "GET", url: "https://pg.example.com/jobs/{{remoteId}}", intervalMs: 500, backoff: 1, maxIntervalMs: 500 },
+          },
+          completion: {
+            mode: "poll",
+            remoteId: "$.id",
+            status: { path: "$.s", map: { run: "running", done: "succeeded" } },
+            result: "$.out",
+          },
+        });
+        const mockFetch: typeof fetch = async (u) => {
+          if (String(u).endsWith("/jobs")) return new Response(JSON.stringify({ id: "pg-1" }), { status: 200, headers: { "content-type": "application/json" } });
+          polls++;
+          await new Promise((r) => setTimeout(r, 20));
+          return new Response(JSON.stringify({ s: "done", out: { ok: true } }), { status: 200, headers: { "content-type": "application/json" } });
+        };
+        const ex1 = await createExecutor({ store: s1, mode: "stateless", now: () => clock, random: () => 0.5, fetch: mockFetch }, [cap]);
+        const ex2 = await createExecutor({ store: s2, mode: "stateless", now: () => clock, random: () => 0.5, fetch: mockFetch }, [cap]);
+        const submitted = await ex1.submitNow("pg.stateless", { p: "hi" }, { scope: { tenantId: "t_pg" } });
+        assert.equal(submitted.status, "running");
+        assert.deepEqual(submitted.scope, { tenantId: "t_pg" });
+        clock += 600;
+        await Promise.all([ex1.pollOnce(submitted.id), ex2.pollOnce(submitted.id)]);
+        assert.equal(polls, 1);
+        assert.equal((await ex2.get(submitted.id))?.status, "succeeded");
+        ex1.stop();
+        ex2.stop();
+      }));
+
     it("非法的表名 / schema 名在打开前拒绝", async () => {
       await assert.rejects(PgStore.open({ pool, table: 'x"; DROP TABLE y; --' }), /invalid table name/);
       await assert.rejects(PgStore.open({ pool, schema: "Public" }), /invalid schema name/);
