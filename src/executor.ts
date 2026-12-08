@@ -137,6 +137,18 @@ export interface ExecutorOptions {
    * 可自定义为 `${capabilityId}:${scope?.channelId ?? "default"}` 以隔离平台渠道池与用户 BYOK 渠道。
    */
   concurrencyKey?: (ctx: { capabilityId: string; scenario?: string; scope?: TaskScope }) => string;
+  /**
+   * 提交限流桶分组键（配合 `Policy.minSubmitIntervalMs` 使用）。
+   * 缺省优先采用能力声明的 `policy.submitRateLimitKey`，其次按 `capabilityId` 分桶；
+   * 可自定义为 `${policyKey ?? driver}:${scope?.tenantId ?? "default"}` 以按租户/账号隔离提交频控桶。
+   */
+  submitRateLimitKey?: (ctx: {
+    capabilityId: string;
+    scenario?: string;
+    driver: string;
+    scope?: TaskScope;
+    policyKey?: string;
+  }) => string;
   /** 终态任务保留时长，默认 30 天。unknown 任务不参与清理，直到 resolve() 给出结论（之后从对账时间起算） */
   retentionMs?: number;
   logger?: Logger;
@@ -310,6 +322,15 @@ export class Executor extends Emitter {
   private readonly capabilityConfig: Record<string, Record<string, ConfigValue>>;
   private readonly maxConcurrency: number;
   private readonly concurrencyKey?: (ctx: { capabilityId: string; scenario?: string; scope?: TaskScope }) => string;
+  private readonly submitRateLimitKey?: (ctx: {
+    capabilityId: string;
+    scenario?: string;
+    driver: string;
+    scope?: TaskScope;
+    policyKey?: string;
+  }) => string;
+  /** 按限流桶维护下一次允许发起 submit 的时间戳（毫秒）与上游 429 冷却截止时间，仅作用于 submit，不阻塞 poll */
+  private readonly submitBuckets = new Map<string, { nextSlotAt: number; cooldownUntil: number }>();
   private readonly retentionMs: number;
   private readonly log: Logger;
   private readonly now: () => number;
@@ -356,6 +377,7 @@ export class Executor extends Emitter {
     this.capabilityConfig = opts.capabilityConfig ?? {};
     this.maxConcurrency = opts.maxConcurrency ?? 32;
     this.concurrencyKey = opts.concurrencyKey;
+    this.submitRateLimitKey = opts.submitRateLimitKey;
     this.retentionMs = opts.retentionMs ?? 30 * DAY;
     this.log = opts.logger ?? (() => {});
     this.now = opts.now ?? Date.now;
@@ -918,6 +940,53 @@ export class Executor extends Emitter {
     });
   }
 
+  private resolveSubmitBucketKey(def: CapabilityDef, rec: TaskRecord, pol: ResolvedPolicy): string {
+    if (this.submitRateLimitKey) {
+      return this.submitRateLimitKey({
+        capabilityId: rec.capabilityId,
+        ...(rec.scenario !== undefined ? { scenario: rec.scenario } : {}),
+        driver: execOf(def).driver,
+        ...(rec.scope !== undefined ? { scope: clone(rec.scope) } : {}),
+        ...(pol.submitRateLimitKey !== undefined ? { policyKey: pol.submitRateLimitKey } : {}),
+      });
+    }
+    return pol.submitRateLimitKey ?? rec.capabilityId;
+  }
+
+  /**
+   * 按限流桶为 submit 预约放行时间片（原子计算 `nextSlotAt` 避免并发竞态）：
+   * 仅节流 `submit`，不影响提交后的并发 `poll`；等待期间响应 `signal` 中止；
+   * 若等待期间同桶其他任务收到上游 429 并推高了 `cooldownUntil`，醒来后自动顺延。
+   */
+  private async waitSubmitPace(bucketKey: string, minIntervalMs: number, signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted) return false;
+    let bucket = this.submitBuckets.get(bucketKey);
+    if (!bucket) {
+      bucket = { nextSlotAt: 0, cooldownUntil: 0 };
+      this.submitBuckets.set(bucketKey, bucket);
+    }
+    while (!signal.aborted) {
+      const now = this.now();
+      const scheduledAt = Math.max(now, bucket.nextSlotAt, bucket.cooldownUntil);
+      bucket.nextSlotAt = scheduledAt + minIntervalMs;
+      const waitMs = scheduledAt - now;
+      if (waitMs > 0) {
+        await sleep(waitMs, signal);
+        if (signal.aborted) return false;
+      }
+      if (this.now() >= bucket.cooldownUntil) return true;
+    }
+    return false;
+  }
+
+  private bumpSubmitBucketCooldown(bucketKey: string, retryAfterMs: number): void {
+    const until = this.now() + retryAfterMs;
+    const bucket = this.submitBuckets.get(bucketKey) ?? { nextSlotAt: 0, cooldownUntil: 0 };
+    if (until > bucket.cooldownUntil) bucket.cooldownUntil = until;
+    if (until > bucket.nextSlotAt) bucket.nextSlotAt = until;
+    this.submitBuckets.set(bucketKey, bucket);
+  }
+
   private enqueue(rec: TaskRecord): void {
     this.queue.push({
       id: rec.id,
@@ -1133,6 +1202,12 @@ export class Executor extends Emitter {
     const rctx = this.makeResolveCtx(rec, "submit");
     const { ctx, used } = this.makeCtx({ input, taskId: rec.id }, def, rctx);
     const driver = this.driverOf(def);
+    const paceIntervalMs = pol.minSubmitIntervalMs;
+    const bucketKey = paceIntervalMs && paceIntervalMs > 0 ? this.resolveSubmitBucketKey(def, rec, pol) : undefined;
+    if (bucketKey && paceIntervalMs && paceIntervalMs > 0) {
+      const ok = await this.waitSubmitPace(bucketKey, paceIntervalMs, signal);
+      if (!ok) return { kind: "aborted" };
+    }
     const timeoutMs = Math.max(1, Math.min(pol.submitTimeoutMs, deadlineAt - this.now()));
     const t0 = this.now();
     let r: SubmitResult;
@@ -1180,7 +1255,12 @@ export class Executor extends Emitter {
     // 错误目录只做注释（hint / nextAction），不改错误码与重试逻辑。注释在最终失败时、默认值算完之后才应用（见 runTask）
     const debug = r.reply ? debugSnapshot(r.reply, (x) => redact(x, used)) : undefined;
     const match: MatchCtx | undefined = r.reply ? { scenario: rec.scenario, status: r.reply.status, text: redact(r.reply.text, used), json: r.reply.json } : undefined;
-    if (r.kind === "rejected") return { kind: "rejected", retry: r.retry, retryAfterMs: r.retryAfterMs, error: r.error, debug, match };
+    if (r.kind === "rejected") {
+      if (bucketKey && r.retryAfterMs && r.retryAfterMs > 0) {
+        this.bumpSubmitBucketCooldown(bucketKey, r.retryAfterMs);
+      }
+      return { kind: "rejected", retry: r.retry, retryAfterMs: r.retryAfterMs, error: r.error, debug, match };
+    }
     return { kind: "ambiguous", error: r.error, debug, match };
   }
 

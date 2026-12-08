@@ -25,8 +25,9 @@ export const POLICY_DEFAULTS = {
 
 export const POLL_DEFAULTS = { intervalMs: 2000, backoff: 1.5, maxIntervalMs: 15_000 } as const;
 
-export type ResolvedPolicy = Required<Omit<Policy, "idempotencyKeyHeader" | "concurrency">> &
-  Pick<Policy, "idempotencyKeyHeader" | "concurrency">;
+type OptionalPolicyKeys = "idempotencyKeyHeader" | "concurrency" | "minSubmitIntervalMs" | "submitRateLimitKey";
+
+export type ResolvedPolicy = Required<Omit<Policy, OptionalPolicyKeys>> & Pick<Policy, OptionalPolicyKeys>;
 
 export function resolvePolicy(def: CapabilityDef): ResolvedPolicy {
   return { ...POLICY_DEFAULTS, ...(def.policy ?? {}) } as ResolvedPolicy;
@@ -258,8 +259,8 @@ export function validateCapability(def: CapabilityDef, opts: { drivers?: DriverR
   for (const [k, v] of Object.entries(pol)) {
     if (k === "idempotent" || k === "rejectOn5xx") {
       if (typeof v !== "boolean") p.push(`policy.${k} must be boolean`);
-    } else if (k === "idempotencyKeyHeader") {
-      if (typeof v !== "string" || !v) p.push("policy.idempotencyKeyHeader must be a non-empty string");
+    } else if (k === "idempotencyKeyHeader" || k === "submitRateLimitKey") {
+      if (typeof v !== "string" || !v) p.push(`policy.${k} must be a non-empty string`);
     } else if (!(typeof v === "number" && Number.isFinite(v) && v > 0)) {
       p.push(`policy.${k} must be a positive number`);
     }

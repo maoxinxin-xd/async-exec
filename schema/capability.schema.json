@@ -435,6 +435,14 @@
         "concurrency": {
           "type": "number",
           "exclusiveMinimum": 0
+        },
+        "minSubmitIntervalMs": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "submitRateLimitKey": {
+          "type": "string",
+          "minLength": 1
         }
       }
     },

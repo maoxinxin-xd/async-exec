@@ -168,6 +168,10 @@ export interface Policy {
   maxPollFailures?: number; // 连续轮询失败上限，默认 10
   /** 该能力的最大在途任务数 */
   concurrency?: number;
+  /** 同一限流桶内两次 submit 远端提交之间的最小间隔（毫秒）；只节流 submit，不影响提交后的并发 poll */
+  minSubmitIntervalMs?: number;
+  /** 声明式提交限流桶键；共享同一上游频控窗口的多个能力填写相同键即可共用节流桶（缺省按 capabilityId 分桶） */
+  submitRateLimitKey?: string;
 }
 
 export type ConfigValue = string | number | boolean;

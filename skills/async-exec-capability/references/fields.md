@@ -127,6 +127,8 @@ SDK 只内置 http。其他执行方式（宿主通道、gRPC、CLI…）由**�
 | `retryBaseMs` / `retryMaxMs` | 500 / 10000 | 退避的起始和上限；429 优先按 `Retry-After` |
 | `maxPollFailures` | 10 | 连续轮询失败多少次后放弃 |
 | `concurrency` | 不限 | 这个能力同时在途的任务上限（另有全局上限 `maxConcurrency`，缺省 32）。按上游限流设置 |
+| `minSubmitIntervalMs` | 不限 | 同一限流桶内两次 `submit` 远端提交之间的最小间隔毫秒数（只节流提交，不影响提交后的并发轮询） |
+| `submitRateLimitKey` | 能力 `id` | 提交限流桶键；共享同一上游频控窗口的多个能力填相同键即可共用节流桶（宿主还可通过 `ExecutorOptions.submitRateLimitKey` 按租户/渠道细分） |
 
 ## config 与 secrets
 

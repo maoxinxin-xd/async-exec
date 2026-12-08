@@ -122,6 +122,7 @@ export const capabilityMetaSchema = {
         submitTimeoutMs: posNum, pollTimeoutMs: posNum, cancelTimeoutMs: posNum, deadlineMs: posNum,
         idempotent: { type: "boolean" }, idempotencyKeyHeader: str, rejectOn5xx: { type: "boolean" },
         maxSubmitAttempts: posNum, retryBaseMs: posNum, retryMaxMs: posNum, maxPollFailures: posNum, concurrency: posNum,
+        minSubmitIntervalMs: posNum, submitRateLimitKey: str,
       },
     },
     secretDecl: {
