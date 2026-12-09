@@ -2,6 +2,13 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/)，版本号遵循 [SemVer](https://semver.org/)（0.x 阶段次版本号可能包含不兼容变更）。
 
+## [0.7.0] — 2026-12-09
+
+### 新增 / Added
+
+- 能力可通过 `policy.minSubmitIntervalMs` 设置两次上游提交之间的最小间隔，通过 `policy.submitRateLimitKey` 让多个能力共享限流桶。轮询仍可并发。
+- Set `policy.minSubmitIntervalMs` to space out upstream submissions and `policy.submitRateLimitKey` to share a rate-limit bucket across capabilities. Polling remains concurrent.
+
 ## [0.6.0] — 2026-12-07
 
 ### 新增 / Added
