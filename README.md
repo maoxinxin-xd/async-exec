@@ -44,6 +44,14 @@ npm install @miragari/async-exec pg               # 用 PostgreSQL
 npm install @miragari/async-exec                  # 只用内存存储 / 浏览器 / 插件沙箱
 ```
 
+### GitHub 快速通道
+
+```bash
+pnpm add "@miragari/async-exec@github:maoxinxin-xd/async-exec#dist"
+```
+
+每次推送到 `main` 后，GitHub Actions 会跑完发布前检查，把编译好的包推到 [`dist`](https://github.com/maoxinxin-xd/async-exec/tree/dist)。检查失败时保留上次成功的构建。依赖仍按上方说明安装。锁文件会固定构建提交，如需升级请显式更新依赖并提交锁文件。包内 `package.json` 的 `gitHead` 标明源码提交。npm 正式版独立发布。
+
 需要 Node.js ≥ 20，仅提供 ESM。`better-sqlite3` 和 `pg` 都是按需安装的可选依赖。
 
 ## 快速开始

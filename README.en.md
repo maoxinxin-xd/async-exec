@@ -48,6 +48,14 @@ npm install @miragari/async-exec pg               # persist with PostgreSQL
 npm install @miragari/async-exec                  # in-memory only / browser / plugin sandbox
 ```
 
+### GitHub builds
+
+```bash
+pnpm add "@miragari/async-exec@github:maoxinxin-xd/async-exec#dist"
+```
+
+After each push to `main`, GitHub Actions runs the release checks and publishes the compiled package to [`dist`](https://github.com/maoxinxin-xd/async-exec/tree/dist). Failed checks leave the previous build in place. Install peer dependencies as described above. Update the dependency explicitly and commit the lockfile to pick up a newer build. The package’s `gitHead` identifies its source commit. Stable npm releases remain independent.
+
 Requires Node.js ≥ 20. ESM only. `better-sqlite3` and `pg` are optional — install the one you use.
 
 ## Quick start
