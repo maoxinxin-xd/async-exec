@@ -1,0 +1,88 @@
+{
+  "$schema": "https://raw.githubusercontent.com/maoxinxin-xd/async-exec/main/schema/capability.schema.json",
+  "schemaVersion": 1,
+  "id": "video.example-poll",
+  "version": "1",
+  "status": "experimental",
+  "tags": ["video", "example"],
+  "description": "示例（虚构的 api.example.com）：提交视频生成任务后轮询到完成，支持取消。按秒计费，通常 1–5 分钟完成。",
+  "config": {
+    "BASE_URL": { "description": "上游 API 的 base URL（不带结尾斜杠）", "default": "https://api.example.com", "pattern": "^https?://[^\\s?#]*[^/\\s?#]$" }
+  },
+  "secrets": {
+    "EXAMPLE_API_KEY": { "description": "api.example.com 控制台里创建的 API Key" }
+  },
+  "input": {
+    "type": "object",
+    "required": ["prompt"],
+    "properties": {
+      "prompt": { "type": "string", "minLength": 1, "description": "视频描述（必填）" },
+      "duration": { "type": "integer", "enum": [5, 10], "default": 5, "description": "时长（秒），只能是 5 或 10" },
+      "ratio": { "type": "string", "enum": ["16:9", "9:16", "1:1"], "default": "16:9", "description": "画面比例" }
+    }
+  },
+  "output": {
+    "type": "object",
+    "required": ["video_url"],
+    "properties": {
+      "video_url": { "type": "string", "description": "24 小时有效的视频链接" },
+      "duration": { "type": "number" },
+      "provider": { "type": "string" }
+    }
+  },
+  "execution": {
+    "driver": "http",
+    "submit": {
+      "method": "POST",
+      "url": "{{config.BASE_URL}}/v1/videos",
+      "headers": { "Authorization": "Bearer {{secret.EXAMPLE_API_KEY}}", "X-Client-Request-Id": "{{taskId}}" },
+      "body": "{{input}}"
+    },
+    "poll": {
+      "method": "GET",
+      "url": "{{config.BASE_URL}}/v1/videos/{{remoteId}}",
+      "headers": { "Authorization": "Bearer {{secret.EXAMPLE_API_KEY}}" },
+      "intervalMs": 5000,
+      "maxIntervalMs": 20000
+    },
+    "cancel": {
+      "method": "POST",
+      "url": "{{config.BASE_URL}}/v1/videos/{{remoteId}}/cancel",
+      "headers": { "Authorization": "Bearer {{secret.EXAMPLE_API_KEY}}" }
+    }
+  },
+  "completion": {
+    "mode": "poll",
+    "remoteId": "$.id",
+    "status": {
+      "path": "$.status",
+      "map": { "queued": "running", "processing": "running", "succeeded": "succeeded", "failed": "failed", "cancelled": "failed" }
+    },
+    "result": { "video_url": "$.output.url", "duration": "$.output.duration", "provider": { "const": "example" } },
+    "error": "$.error.message",
+    "progress": "$.progress"
+  },
+  "policy": { "idempotent": false, "deadlineMs": 900000, "pollTimeoutMs": 20000, "concurrency": 2 },
+  "rules": [
+    {
+      "text": "上游同一账号最多 2 个并发生成任务，超出返回 429：concurrency 设为 2。",
+      "enforcedBy": "upstream",
+      "evidence": ["https://api.example.com/docs/limits"]
+    },
+    "取消只在 queued / processing 状态有效；已完成的任务取消是空操作。"
+  ],
+  "errors": [
+    {
+      "id": "content-policy",
+      "match": { "json": { "path": "$.error.code", "equals": "content_policy_violation" } },
+      "hint": "提示词触发了内容审核，没有计费。改写提示词后重新提交。",
+      "nextAction": "fix_input"
+    },
+    {
+      "id": "rate-limited",
+      "match": { "status": 429 },
+      "hint": "超过并发上限。SDK 已按 Retry-After 退避，仍失败请稍后再试。",
+      "nextAction": "wait"
+    }
+  ]
+}

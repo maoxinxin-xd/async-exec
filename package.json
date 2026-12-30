@@ -1,0 +1,94 @@
+{
+  "name": "@miragari/async-exec",
+  "version": "0.7.0",
+  "description": "Schema 驱动的统一异步执行器：任何 API（同步或异步）提交即得 taskId，后台推进、可查询、可对账。Schema-driven async task executor SDK: submit to any API, get a taskId instantly, track it to completion.",
+  "license": "MIT",
+  "author": "maoxinxin-xd",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/maoxinxin-xd/async-exec.git"
+  },
+  "homepage": "https://github.com/maoxinxin-xd/async-exec#readme",
+  "bugs": {
+    "url": "https://github.com/maoxinxin-xd/async-exec/issues"
+  },
+  "keywords": [
+    "async",
+    "task",
+    "task-queue",
+    "executor",
+    "long-running-operation",
+    "json-schema",
+    "capability",
+    "sdk",
+    "http",
+    "sqlite",
+    "postgresql",
+    "ai",
+    "agent",
+    "llm-tools",
+    "typescript"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "async-exec": "dist/bin.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./core": {
+      "types": "./dist/core.d.ts",
+      "default": "./dist/core.js"
+    },
+    "./sqlite": {
+      "types": "./dist/sqlite.d.ts",
+      "default": "./dist/sqlite.js"
+    },
+    "./pg": {
+      "types": "./dist/pg.d.ts",
+      "default": "./dist/pg.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "default": "./dist/testing.js"
+    },
+    "./capability.schema.json": "./schema/capability.schema.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "!dist/**/*.tsbuildinfo",
+    "schema",
+    "skills",
+    "README.md",
+    "README.en.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "jsonpath-plus": "^10.2.0",
+    "yaml": "^2.9.1"
+  },
+  "peerDependencies": {
+    "better-sqlite3": ">=11.0.0"
+  },
+  "peerDependenciesMeta": {
+    "better-sqlite3": {
+      "optional": true
+    }
+  },
+  "gitHead": "bac3beb8c597e0bba3f00164fbc828cbe8c6f34c"
+}

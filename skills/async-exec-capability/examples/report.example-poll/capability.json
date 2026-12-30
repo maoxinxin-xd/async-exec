@@ -1,0 +1,189 @@
+{
+  "$schema": "https://raw.githubusercontent.com/maoxinxin-xd/async-exec/main/schema/capability.schema.json",
+  "schemaVersion": 1,
+  "id": "report.example-poll",
+  "version": "1",
+  "status": "experimental",
+  "tags": [
+    "report",
+    "example"
+  ],
+  "description": "示例（虚构的 reports.example.com）：异步导出报表。提交后轮询，拿到下载地址；表格与 PDF 的字段规则不同，拆成两个场景。不计费。",
+  "rules": [
+    {
+      "text": "同一份报表重复提交会生成两个导出任务；导出不计费，但结果不明时也不自动重发。",
+      "enforcedBy": "none"
+    }
+  ],
+  "errors": [
+    {
+      "id": "report-not-found",
+      "match": {
+        "status": 404
+      },
+      "hint": "报表 ID 不存在或没有权限：检查 report_id。",
+      "nextAction": "fix_input"
+    },
+    {
+      "id": "auth",
+      "match": {
+        "status": [
+          401,
+          403
+        ]
+      },
+      "hint": "API Key 无效或没有权限：检查 REPORT_API_KEY。",
+      "nextAction": "ask_user"
+    }
+  ],
+  "config": {
+    "BASE_URL": {
+      "type": "string",
+      "default": "https://reports.example.com/api",
+      "pattern": "^https?://[^\\s?#]*[^/\\s?#]$",
+      "description": "报表服务的 base URL（不带结尾斜杠）。"
+    }
+  },
+  "secrets": {
+    "REPORT_API_KEY": {
+      "description": "报表服务的 API Key。"
+    }
+  },
+  "input": {
+    "type": "object",
+    "properties": {
+      "locale": {
+        "type": "string",
+        "enum": [
+          "zh-CN",
+          "en-US"
+        ],
+        "default": "zh-CN",
+        "description": "报表语言。"
+      }
+    }
+  },
+  "scenarios": {
+    "table": {
+      "summary": "导出为表格（xlsx）。",
+      "when": "要继续加工数据时用；要直接打印或发给别人看用 pdf。",
+      "fixed": {
+        "format": "xlsx"
+      },
+      "input": {
+        "required": [
+          "report_id"
+        ],
+        "properties": {
+          "report_id": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]{1,64}$",
+            "description": "报表 ID。"
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "maxItems": 50,
+            "description": "只导出这些列（缺省全部）。"
+          }
+        }
+      },
+      "example": {
+        "report_id": "sales-2026-11"
+      }
+    },
+    "pdf": {
+      "summary": "导出为 PDF。",
+      "when": "要直接打印或发给别人看时用。",
+      "fixed": {
+        "format": "pdf"
+      },
+      "input": {
+        "required": [
+          "report_id"
+        ],
+        "properties": {
+          "report_id": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]{1,64}$",
+            "description": "报表 ID。"
+          },
+          "page_size": {
+            "type": "string",
+            "enum": [
+              "A4",
+              "Letter"
+            ],
+            "description": "纸张大小，缺省 A4。"
+          }
+        }
+      },
+      "example": {
+        "report_id": "sales-2026-11",
+        "page_size": "A4"
+      }
+    }
+  },
+  "output": {
+    "type": "object",
+    "required": [
+      "download_url"
+    ],
+    "properties": {
+      "download_url": {
+        "type": "string",
+        "description": "下载地址。"
+      }
+    }
+  },
+  "execution": {
+    "driver": "http",
+    "submit": {
+      "method": "POST",
+      "url": "{{config.BASE_URL}}/exports",
+      "headers": {
+        "Authorization": "Bearer {{secret.REPORT_API_KEY}}"
+      },
+      "body": {
+        "report_id": "{{input.report_id}}",
+        "format": "{{input.format}}",
+        "locale": "{{input.locale}}",
+        "columns": "{{input.columns?}}",
+        "page_size": "{{input.page_size?}}"
+      }
+    },
+    "poll": {
+      "method": "GET",
+      "url": "{{config.BASE_URL}}/exports/{{remoteId}}",
+      "headers": {
+        "Authorization": "Bearer {{secret.REPORT_API_KEY}}"
+      },
+      "intervalMs": 2000,
+      "maxIntervalMs": 15000
+    }
+  },
+  "completion": {
+    "mode": "poll",
+    "remoteId": "$.id",
+    "status": {
+      "path": "$.status",
+      "map": {
+        "queued": "running",
+        "running": "running",
+        "done": "succeeded",
+        "failed": "failed"
+      }
+    },
+    "result": {
+      "download_url": "$.download_url"
+    },
+    "error": "$.error"
+  },
+  "policy": {
+    "idempotent": false,
+    "deadlineMs": 600000
+  }
+}

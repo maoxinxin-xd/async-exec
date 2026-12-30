@@ -1,0 +1,114 @@
+{
+  "$schema": "https://raw.githubusercontent.com/maoxinxin-xd/async-exec/main/schema/capability.schema.json",
+  "schemaVersion": 1,
+  "id": "image.example-sync",
+  "version": "1",
+  "status": "experimental",
+  "tags": ["image", "example"],
+  "description": "示例（虚构的 api.example.com）：同步出图，文生图与图生图合在 generate，带参考强度的编辑拆成 edit。按次计费，图片链接 24 小时有效。",
+  "config": {
+    "BASE_URL": {
+      "description": "上游 API 的 base URL（不带结尾斜杠）",
+      "default": "https://api.example.com",
+      "pattern": "^https?://[^\\s?#]*[^/\\s?#]$"
+    }
+  },
+  "secrets": {
+    "EXAMPLE_API_KEY": { "description": "api.example.com 控制台里创建的 API Key" }
+  },
+  "input": {
+    "type": "object",
+    "required": ["prompt"],
+    "properties": {
+      "prompt": { "type": "string", "minLength": 1, "maxLength": 2000, "description": "提示词（必填）" },
+      "size": {
+        "type": "string",
+        "pattern": "^(1K|2K|[1-9][0-9]{2,4}x[1-9][0-9]{2,4})$",
+        "default": "1K",
+        "description": "输出尺寸：档位 1K / 2K，或 宽x高（总像素 0.5M–4M，宽高比 1/4–4）"
+      }
+    }
+  },
+  "scenarios": {
+    "generate": {
+      "summary": "文生图；带 image 时是图生图。",
+      "when": "大多数情况用它。需要控制参考强度时用 edit。",
+      "input": {
+        "properties": {
+          "image": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 },
+            "minItems": 1,
+            "maxItems": 4,
+            "description": "参考图 URL（可选，最多 4 张）；不传即文生图"
+          }
+        }
+      },
+      "checks": [{ "kind": "pixelArea", "field": "size", "min": 500000, "max": 4000000, "ratio": [0.25, 4] }],
+      "example": { "prompt": "一只戴红围巾的橘猫，电影感光线" }
+    },
+    "edit": {
+      "summary": "按参考强度改图：必须恰好 1 张图。",
+      "when": "需要控制“改多少”时用。上游拒绝没有图的 strength，所以单独成场景。",
+      "input": {
+        "required": ["prompt", "image", "strength"],
+        "properties": {
+          "image": { "type": "string", "minLength": 1, "description": "要修改的图 URL（恰好 1 张）" },
+          "strength": { "type": "number", "minimum": 0, "maximum": 1, "description": "改动强度：0 几乎不改，1 完全重画" }
+        }
+      },
+      "checks": [{ "kind": "pixelArea", "field": "size", "min": 500000, "max": 4000000, "ratio": [0.25, 4] }],
+      "example": { "prompt": "改成水彩风格", "image": "https://example.com/in.png", "strength": 0.6 }
+    }
+  },
+  "output": {
+    "type": "object",
+    "required": ["url"],
+    "properties": {
+      "url": { "type": "string", "description": "24 小时有效的下载链接" },
+      "size": { "type": "string" },
+      "tokens": { "type": "integer", "description": "用量（对账用）" }
+    }
+  },
+  "execution": {
+    "driver": "http",
+    "submit": {
+      "method": "POST",
+      "url": "{{config.BASE_URL}}/v1/images",
+      "headers": { "Authorization": "Bearer {{secret.EXAMPLE_API_KEY}}" },
+      "body": "{{input}}"
+    }
+  },
+  "completion": {
+    "mode": "sync",
+    "result": { "url": "$.data[0].url", "size": "$.data[0].size", "tokens": "$.usage.total_tokens" }
+  },
+  "policy": { "idempotent": false, "submitTimeoutMs": 120000, "deadlineMs": 150000, "concurrency": 4 },
+  "rules": [
+    {
+      "text": "strength 只能和恰好 1 张 image 一起用（上游拒绝没有图的 strength）：所以 edit 单独成场景，generate 里没有 strength。",
+      "fields": ["strength", "image"],
+      "scenarios": ["edit"],
+      "enforcedBy": "sdk",
+      "evidence": ["https://api.example.com/docs/images#strength"]
+    },
+    {
+      "text": "上游对未知字段静默忽略，因此这里只收文档列出的字段，其余在本地拒绝。",
+      "enforcedBy": "sdk"
+    }
+  ],
+  "errors": [
+    {
+      "id": "image-download-failed",
+      "match": { "status": 400, "contains": "failed to download" },
+      "hint": "上游下载不了参考图：确认是公网可访问的 URL，没有过期。没有计费。",
+      "nextAction": "fix_input"
+    },
+    {
+      "id": "outcome-unknown",
+      "match": { "status": [500, 502, 503, 504] },
+      "hint": "结果不明：上游可能已经出图并计费。不要重新提交；到控制台核对后用 resolve() 给结论。"
+    }
+  ],
+  "x-billing": { "unit": "image", "paid": true }
+}
