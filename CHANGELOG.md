@@ -2,6 +2,24 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/)，版本号遵循 [SemVer](https://semver.org/)（0.x 阶段次版本号可能包含不兼容变更）。
 
+## [Unreleased]
+
+## [0.8.0] — 2027-01-02
+
+### 新增 / Added
+
+- **`IndexedDBStore`**（`@miragari/async-exec/indexeddb`）：浏览器页面与 Worker 的持久化存储，`await IndexedDBStore.open(name)` 打开。用 Web Locks 独占，通过全部一致性用例。重开后自动恢复 `running` 任务，提交途中中断的任务进入 `unknown`，不重发。选项：`exclusive`、`omitDebug`。
+- **缺凭证时暂停轮询**：`ExecutorOptions.onCredentialFailure: "wait"`（默认 `"fail"`，行为不变）让缺密钥或被上游以 401/403 拒绝轮询的任务保持 `running`，不发请求、不占并发槽位。新增 `Task.waitingForCredentials`、`executor.resumeWaiting(filter?)`，以及类型 `CredentialWait`、`ResumeWaitingFilter`。暂停和停机时间不计入 deadline。
+- `SecretNotFoundError` 新增 `secretName`。新增 `npm run test:browser`。
+- **`IndexedDBStore`** (`@miragari/async-exec/indexeddb`): persistent storage for browser pages and workers, opened with `await IndexedDBStore.open(name)`. Exclusive through Web Locks and passes the full conformance suite. Reopening resumes `running` tasks; a submit interrupted in flight becomes `unknown` and is never resent. Options: `exclusive`, `omitDebug`.
+- **Pause polling without credentials**: with `ExecutorOptions.onCredentialFailure: "wait"` (default `"fail"`, unchanged), tasks whose poll lacks a secret or is rejected with 401/403 stay `running` without sending requests or holding a concurrency slot. Adds `Task.waitingForCredentials`, `executor.resumeWaiting(filter?)` and the types `CredentialWait` and `ResumeWaitingFilter`. Paused time and downtime do not count toward the deadline.
+- `SecretNotFoundError` gains `secretName`. Adds `npm run test:browser`.
+
+### 修复 / Fixed
+
+- 请求已发出、但存储写入失败时，任务改记为 `unknown`（原来是 `failed`，可能诱导重复提交）。存储不可用时不再产生未处理的 Promise 异常。
+- When a store write fails after the request went out, the task is now recorded as `unknown` instead of `failed`, which could invite a duplicate submission. An unavailable store no longer causes unhandled promise rejections.
+
 ## [0.7.0] — 2026-12-09
 
 ### 新增 / Added

@@ -45,7 +45,7 @@ went out but you cannot tell whether it succeeded. async-exec packages all of th
 ```bash
 npm install @miragari/async-exec better-sqlite3   # persist with SQLite (most common)
 npm install @miragari/async-exec pg               # persist with PostgreSQL
-npm install @miragari/async-exec                  # in-memory only / browser / plugin sandbox
+npm install @miragari/async-exec                  # browser / plugin sandbox / in-memory only
 ```
 
 ### GitHub builds
@@ -180,7 +180,8 @@ await executor.resolve(taskId, { outcome: "track", remoteId: "job_123" }); // at
 |---|---|---|---|
 | `SqliteStore` | `@miragari/async-exec/sqlite` | File (WAL) | Default; single-host services, desktop apps |
 | `PgStore` | `@miragari/async-exec/pg` | PostgreSQL | You already run PG, or want tasks next to business data |
-| `MemoryStore` | `@miragari/async-exec` | No | Tests, browsers, plugin sandboxes |
+| `IndexedDBStore` | `@miragari/async-exec/indexeddb` | IndexedDB | Browser pages and workers |
+| `MemoryStore` | `@miragari/async-exec` | No | Tests, plugin sandboxes |
 
 ```ts
 import pg from "pg";
@@ -208,14 +209,43 @@ A driver only sends, receives and classifies. The task state machine, retries, r
 ## Browsers and plugin sandboxes
 
 ```ts
-import { createExecutor, MemoryStore, setValidatorEngine, precompiledEngine } from "@miragari/async-exec/core";
+import { createExecutor, setValidatorEngine, precompiledEngine } from "@miragari/async-exec/core";
+import { IndexedDBStore } from "@miragari/async-exec/indexeddb";
 import { validators } from "./validators.generated.cjs"; // generated at build time with generateStandaloneValidators()
 
 setValidatorEngine(precompiledEngine(validators)); // needed where CSP forbids eval; optional otherwise
-const executor = await createExecutor({ store: new MemoryStore() }, [capability]);
+const store = await IndexedDBStore.open("my-app-tasks"); // works in pages and workers; dedicate this database name to it
+const executor = await createExecutor({ store }, [capability]);
+
+// on shutdown
+executor.stop();
+await store.close();
 ```
 
+Reopen the same name after a reload and `running` tasks resume polling. A task whose submit was in flight when the page closed becomes `unknown` and is never resent. In sandboxes without IndexedDB use `new MemoryStore()`; its tasks are lost when the page ends.
+
 The generated validators reference small Ajv runtime modules, so a project that bundles them should list `ajv` (^8) as a direct dependency. The `/core` entry depends on no Node modules. The Cindy plugin in [async-exec-cindy](https://github.com/maoxinxin-xd/async-exec-cindy) is a complete, real example.
+
+### In-memory secrets: wait for the user after a reload
+
+Secrets are never persisted, so they are often missing right after a reload. With `onCredentialFailure: "wait"`, tasks that cannot poll for lack of a secret stay `running` but pause. They send no requests and hold no concurrency slot:
+
+```ts
+const keys = new Map<string, string>(); // account → key, in memory only
+const executor = await createExecutor({
+  store,
+  secrets: (_name, ctx) => keys.get(ctx?.scope?.account ?? ""), // return undefined when missing; do not throw
+  onCredentialFailure: "wait",
+}, [capability]);
+
+const { items } = await executor.list({ status: "running" });
+const waiting = items.filter((t) => t.waitingForCredentials); // { reason, secret?, message }: ask the user for the key
+
+keys.set("work", userInput);
+await executor.resumeWaiting({ scope: { account: "work" } }); // same taskId, polling only, never resubmits
+```
+
+A 401/403 while polling also pauses the task (`reason: "auth_rejected"`) without automatic retries; each `resumeWaiting()` call tries once more. Paused time and time with the page closed do not count toward `deadlineMs`. A missing secret at submit time still fails right away, because nothing was sent.
 
 ## For AI agents
 
@@ -262,12 +292,13 @@ See [skills/async-exec-capability](https://github.com/maoxinxin-xd/async-exec/tr
 | `executor.wait(taskId, { timeoutMs })` | Wait for a final state or the timeout |
 | `executor.cancel(taskId)` | Cancel (notifies the upstream when the capability defines cancel) |
 | `executor.resolve(taskId, input)` | Reconcile an `unknown` task |
+| `executor.resumeWaiting({ taskIds, scope })` | Resume tasks paused for missing credentials; returns the resumed taskIds |
 | `executor.describe(address)` / `executor.listCapabilities()` | Capability cards |
 | `executor.verifySecrets()` | Check that declared secrets are available (names only, never values) |
 | `executor.on("update", fn)` | Task state changes |
 | `executor.stop()` | Stop background work (task states untouched; the next start recovers them) |
 
-Common `createExecutor` options: `store` (required), `secrets`, `config`, `defaults`, `drivers`, `fetch`, `maxConcurrency`, `retentionMs`, `logger`.
+Common `createExecutor` options: `store` (required), `secrets`, `onCredentialFailure`, `config`, `defaults`, `drivers`, `fetch`, `maxConcurrency`, `retentionMs`, `logger`.
 
 ### Entry points
 
@@ -277,6 +308,7 @@ Common `createExecutor` options: `store` (required), `secrets`, `config`, `defau
 | `@miragari/async-exec/core` | Portable core (browsers, plugin sandboxes) |
 | `@miragari/async-exec/sqlite` | `SqliteStore` (needs `better-sqlite3`) |
 | `@miragari/async-exec/pg` | `PgStore` (needs `pg` or a compatible pool) |
+| `@miragari/async-exec/indexeddb` | `IndexedDBStore` (browser pages and workers) |
 | `@miragari/async-exec/testing` | Store conformance suite (Node, `node:test`) |
 | `@miragari/async-exec/capability.schema.json` | Meta-schema for capability definitions (editor completion) |
 
@@ -315,6 +347,7 @@ The SDK ships no domain-specific capabilities. Each application area is maintain
 ```bash
 npm test                 # unit and integration tests (local mock upstream)
 npm run test:pg          # PgStore tests on a throwaway PostgreSQL (requires PostgreSQL installed locally)
+npm run test:browser     # IndexedDBStore tests in a real Chrome (requires Chrome installed locally)
 npm run check:portable   # the portable core must not pull in Node-only modules
 npm run schema:check     # is the meta-schema in sync with src/meta-schema.ts?
 npm run cli -- --help    # run the CLI inside this repo

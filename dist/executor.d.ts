@@ -2,7 +2,7 @@ import { Emitter } from "./emitter.js";
 import type { CapabilityReport } from "./analyze.js";
 import { type Driver } from "./driver.js";
 import type { HttpFetchResolver, HttpRequestTransformer, HttpResponseTransformer, UrlValidator } from "./drivers/http.js";
-import { type ArtifactHooks, type CapabilityCard, type CapabilityDef, type ConfigProvider, type ConfigValue, type ExecutorHooks, type ListFilter, type Logger, type SecretProvider, type Store, type SubmitOptions, type Task, type TaskRecord, type TaskScope, type ResolveInput } from "./types.js";
+import { type ArtifactHooks, type CapabilityCard, type CapabilityDef, type ConfigProvider, type ConfigValue, type ExecutorHooks, type ListFilter, type Logger, type ResumeWaitingFilter, type SecretProvider, type Store, type SubmitOptions, type Task, type TaskRecord, type TaskScope, type ResolveInput } from "./types.js";
 /**
  * 执行器运行模式：
  * - `worker`（默认）：单实例后台执行模式，启动时独占 Store、做崩溃恢复并用内存定时器自动排队/轮询。
@@ -37,6 +37,14 @@ export interface ExecutorOptions {
     mode?: ExecutorMode;
     /** 密钥提供者；密钥只在发请求时取用，不落库；接收 `(name, ctx?)` 支持按任务 scope 动态取密钥 */
     secrets?: SecretProvider;
+    /**
+     * 轮询时缺密钥（SecretProvider 返回 undefined），或上游以 401/403 拒绝时怎么办：
+     * - `fail`（默认）：任务以 failed 结束；
+     * - `wait`（仅 worker 模式）：任务保持 running，停止轮询并让出并发槽位，`task.waitingForCredentials` 说明原因；
+     *   补齐凭证后调用 `resumeWaiting()`，沿用原 taskId 继续。暂停和执行器未运行的时间不计入 deadline。
+     * 只影响轮询。提交阶段缺密钥仍直接失败（请求没有发出）。
+     */
+    onCredentialFailure?: "fail" | "wait";
     /** 动态部署期配置提供者（按任务 scope / capabilityId 实时返回如 BASE_URL），优先级最高：configProvider > capabilityConfig > config > Schema default */
     configProvider?: ConfigProvider;
     fetch?: typeof fetch;
@@ -115,6 +123,7 @@ export declare class Executor extends Emitter {
     private readonly store;
     private readonly mode;
     private readonly secrets;
+    private readonly waitForCredentials;
     private readonly configProvider?;
     private readonly drivers;
     private readonly defaults;
@@ -138,6 +147,8 @@ export declare class Executor extends Emitter {
     private activeBy;
     private timers;
     private controllers;
+    private waiting;
+    private wakeSeq;
     private housekeeping?;
     private started;
     private stopped;
@@ -206,6 +217,11 @@ export declare class Executor extends Emitter {
     wait(taskId: string, opts?: {
         timeoutMs?: number;
     }): Promise<Task | undefined>;
+    /**
+     * 凭证补齐后，让因凭证暂停的任务继续轮询（见 `onCredentialFailure: "wait"`）。只查询，不会重新提交。
+     * 仍然缺密钥的任务继续等待。返回实际恢复的 taskId。
+     */
+    resumeWaiting(filter?: ResumeWaitingFilter): Promise<string[]>;
     cancel(taskId: string): Promise<Task | undefined>;
     /**
      * 无状态按需懒轮询（给 `GET /v1/tasks/:id` 或外部调度器调用）：
@@ -241,6 +257,8 @@ export declare class Executor extends Emitter {
     private acquireSlot;
     private releaseSlot;
     private dispatch;
+    /** 提交流程异常中断（通常是存储写入失败）。已写下 submitting 说明请求可能发出过，只能是 unknown。 */
+    private failCrashedSubmit;
     private backoffMs;
     private runTask;
     /** 按声明解析某能力的静态部署配置：capabilityConfig > config > default；allowMissingDynamic=true 时跳过缺失必填检查（交由 configProvider 运行时解析） */
@@ -256,6 +274,17 @@ export declare class Executor extends Emitter {
     private driverCtx;
     private pollTiming;
     private onAccepted;
+    /** 对外视图：附上不落库的等待状态 */
+    private view;
+    private credentialWait;
+    /** 不发请求，先看轮询模板必需的密钥是否都能取到。取密钥时的其他异常留给正常轮询去归类。 */
+    private missingPollSecret;
+    /** 没有在跟踪的时间（暂停或执行器未运行）不计入 deadline；updatedAt 是最后一次推进的时间 */
+    private pausedDeadline;
+    /** 暂停轮询并让出槽位，避免挡住凭证正常的任务 */
+    private beginWait;
+    /** 结束等待并重新占用槽位（与重启恢复一致，不受并发上限阻塞）；由调用方安排轮询 */
+    private endWait;
     private schedulePoll;
     private pollDelay;
     private pollTask;

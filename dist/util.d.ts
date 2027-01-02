@@ -1,5 +1,8 @@
+import type { TaskScope } from "./types.js";
 export declare const isPlainObject: (v: unknown) => v is Record<string, unknown>;
 export declare function clone<T>(v: T): T;
+/** 作用域子集匹配：filterScope 的每个键值都要在 recScope 里；空对象不过滤 */
+export declare function matchesScope(recScope: TaskScope | undefined, filterScope: TaskScope | undefined): boolean;
 /** 只给 target 里 undefined 的字段补值；纯对象递归合并 */
 export declare function fillMissing(target: Record<string, unknown>, source: Record<string, unknown>): void;
 /** UUID v7：仍是纯 uuid（无前后缀），但按时间有序 */

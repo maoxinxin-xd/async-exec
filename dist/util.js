@@ -3,6 +3,17 @@ export const isPlainObject = (v) => typeof v === "object" && v !== null && !Arra
 export function clone(v) {
     return v === undefined ? v : JSON.parse(JSON.stringify(v));
 }
+/** 作用域子集匹配：filterScope 的每个键值都要在 recScope 里；空对象不过滤 */
+export function matchesScope(recScope, filterScope) {
+    if (!filterScope)
+        return true;
+    const entries = Object.entries(filterScope);
+    if (!entries.length)
+        return true;
+    if (!recScope)
+        return false;
+    return entries.every(([k, v]) => recScope[k] === v);
+}
 /** 只给 target 里 undefined 的字段补值；纯对象递归合并 */
 export function fillMissing(target, source) {
     for (const [k, sv] of Object.entries(source)) {

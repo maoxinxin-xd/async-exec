@@ -1,15 +1,5 @@
 import { ClientRequestConflictError } from "./errors.js";
-import { clone } from "./util.js";
-function matchesScope(recScope, filterScope) {
-    if (!filterScope)
-        return true;
-    const entries = Object.entries(filterScope);
-    if (!entries.length)
-        return true;
-    if (!recScope)
-        return false;
-    return entries.every(([k, v]) => recScope[k] === v);
-}
+import { clone, matchesScope } from "./util.js";
 /**
  * 内存存储（可移植：浏览器沙箱、测试）。语义与 SqliteStore 一致：条件更新、按场景去重、游标分页、按完成时间清理。
  * **进程/页面结束即丢失**：需要跨重启恢复（崩溃恢复、unknown 对账）时用持久化的 Store。

@@ -13,6 +13,8 @@ export declare class TemplateError extends Error {
     constructor(message: string);
 }
 export declare class SecretNotFoundError extends Error {
+    /** 缺少的密钥名（不含值） */
+    readonly secretName: string;
     constructor(name: string, description?: string);
 }
 /** 模板语法错误（注册时由静态检查抛出；运行时遇到则按 CONFIG 处理） */
