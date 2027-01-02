@@ -1,10 +1,20 @@
 import { JSONPath } from "jsonpath-plus";
+import type { TaskScope } from "./types.js";
 
 export const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
 export function clone<T>(v: T): T {
   return v === undefined ? v : (JSON.parse(JSON.stringify(v)) as T);
+}
+
+/** 作用域子集匹配：filterScope 的每个键值都要在 recScope 里；空对象不过滤 */
+export function matchesScope(recScope: TaskScope | undefined, filterScope: TaskScope | undefined): boolean {
+  if (!filterScope) return true;
+  const entries = Object.entries(filterScope);
+  if (!entries.length) return true;
+  if (!recScope) return false;
+  return entries.every(([k, v]) => recScope[k] === v);
 }
 
 /** 只给 target 里 undefined 的字段补值；纯对象递归合并 */

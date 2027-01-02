@@ -86,11 +86,30 @@ export interface Task {
    * 用来区分“还在排队”和“已经在等上游”。终态时为 false。
    */
   submitting: boolean;
+  /** 有值 = status 仍是 running，但轮询已暂停，等待 resumeWaiting()。不落库，重启后重新判断 */
+  waitingForCredentials?: CredentialWait;
   /** 第一次发出提交请求的时间；还在排队时没有 */
   startedAt?: number;
   createdAt: number;
   updatedAt: number;
   finishedAt?: number;
+}
+
+/** 远端任务仍在，本地因凭证问题暂停轮询（见 ExecutorOptions.onCredentialFailure） */
+export interface CredentialWait {
+  /** missing_secret：SecretProvider 没有提供；auth_rejected：上游以 401/403（AUTH）拒绝了轮询 */
+  reason: "missing_secret" | "auth_rejected";
+  /** 缺少的密钥名；auth_rejected 时没有 */
+  secret?: string;
+  /** 已脱敏的说明 */
+  message: string;
+}
+
+/** Executor.resumeWaiting 的筛选条件；都不写表示全部。多个条件需同时满足 */
+export interface ResumeWaitingFilter {
+  taskIds?: string[];
+  /** 作用域子集匹配 */
+  scope?: TaskScope;
 }
 
 /** 对账结论（见 Executor.resolve） */

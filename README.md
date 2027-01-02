@@ -41,7 +41,7 @@ const task = await executor.wait(taskId);                                       
 ```bash
 npm install @miragari/async-exec better-sqlite3   # 用 SQLite 持久化（最常见）
 npm install @miragari/async-exec pg               # 用 PostgreSQL
-npm install @miragari/async-exec                  # 只用内存存储 / 浏览器 / 插件沙箱
+npm install @miragari/async-exec                  # 浏览器 / 插件沙箱 / 只用内存存储
 ```
 
 ### GitHub 快速通道
@@ -175,7 +175,8 @@ await executor.resolve(taskId, { outcome: "track", remoteId: "job_123" }); // �
 |---|---|---|---|
 | `SqliteStore` | `@miragari/async-exec/sqlite` | 文件（WAL） | 默认；单机服务、桌面应用 |
 | `PgStore` | `@miragari/async-exec/pg` | PostgreSQL | 已有 PG，或需要和业务数据放在一起 |
-| `MemoryStore` | `@miragari/async-exec` | 否 | 测试、浏览器 / 插件沙箱 |
+| `IndexedDBStore` | `@miragari/async-exec/indexeddb` | IndexedDB | 浏览器页面与 Worker |
+| `MemoryStore` | `@miragari/async-exec` | 否 | 测试、插件沙箱 |
 
 ```ts
 import pg from "pg";
@@ -202,14 +203,43 @@ driver 只负责“发出去、拿回来、归类”，任务状态机、重试�
 ## 在浏览器 / 插件沙箱中使用
 
 ```ts
-import { createExecutor, MemoryStore, setValidatorEngine, precompiledEngine } from "@miragari/async-exec/core";
+import { createExecutor, setValidatorEngine, precompiledEngine } from "@miragari/async-exec/core";
+import { IndexedDBStore } from "@miragari/async-exec/indexeddb";
 import { validators } from "./validators.generated.cjs"; // 构建期用 generateStandaloneValidators() 生成
 
 setValidatorEngine(precompiledEngine(validators)); // 禁止 eval 的环境（CSP）需要；否则可省略
-const executor = await createExecutor({ store: new MemoryStore() }, [capability]);
+const store = await IndexedDBStore.open("my-app-tasks"); // 页面和 Worker 都可以；库名专供它使用
+const executor = await createExecutor({ store }, [capability]);
+
+// 退出时
+executor.stop();
+await store.close();
 ```
 
+刷新或关页后用同一个库名重开，`running` 的任务自动继续轮询；提交途中关页的任务进入 `unknown`，不会重发。没有 IndexedDB 的沙箱改用 `new MemoryStore()`，任务随页面结束而丢失。
+
 生成的校验器会引用 Ajv 的运行时小模块，打包它的项目请把 `ajv`（^8）加为直接依赖。`/core` 入口不依赖任何 Node 模块。[async-exec-cindy](https://github.com/maoxinxin-xd/async-exec-cindy) 里的 Cindy 插件是完整的实际例子。
+
+### 密钥只在内存里：重开后等用户补上
+
+密钥不落库，重开后往往还没有。设置 `onCredentialFailure: "wait"`，轮询缺密钥的任务会保持 `running` 并暂停，不发请求，也不占并发槽位：
+
+```ts
+const keys = new Map<string, string>(); // 账号 → 密钥，只在内存里
+const executor = await createExecutor({
+  store,
+  secrets: (_name, ctx) => keys.get(ctx?.scope?.account ?? ""), // 没有就返回 undefined，不要抛错
+  onCredentialFailure: "wait",
+}, [capability]);
+
+const { items } = await executor.list({ status: "running" });
+const waiting = items.filter((t) => t.waitingForCredentials); // { reason, secret?, message }，提示用户补密钥
+
+keys.set("work", userInput);
+await executor.resumeWaiting({ scope: { account: "work" } }); // 沿用原 taskId 继续轮询，绝不重新提交
+```
+
+上游以 401/403 拒绝轮询时同样暂停（`reason: "auth_rejected"`），不会自动重试；每调用一次 `resumeWaiting()` 再试一次。暂停和页面关闭的时间不计入 `deadlineMs`。提交阶段缺密钥仍直接失败，因为请求没有发出。
 
 ## 给 AI / Agent 用
 
@@ -255,12 +285,13 @@ npx async-exec skill install                 # → .claude/skills/async-exec-cap
 | `executor.wait(taskId, { timeoutMs })` | 等到终态或超时 |
 | `executor.cancel(taskId)` | 取消（能力定义了 cancel 时会通知上游） |
 | `executor.resolve(taskId, input)` | 给 `unknown` 任务对账 |
+| `executor.resumeWaiting({ taskIds, scope })` | 补齐凭证后，恢复因缺凭证暂停轮询的任务，返回已恢复的 taskId |
 | `executor.describe(address)` / `executor.listCapabilities()` | 能力说明卡 |
 | `executor.verifySecrets()` | 检查声明的密钥是否齐全（只报名字，不返回值） |
 | `executor.on("update", fn)` | 任务状态变化 |
 | `executor.stop()` | 停止后台工作（不改任务状态，下次启动按崩溃恢复处理） |
 
-常用 `createExecutor` 选项：`store`（必填）、`secrets`、`config`、`defaults`、`drivers`、`fetch`、`maxConcurrency`、`retentionMs`、`logger`。
+常用 `createExecutor` 选项：`store`（必填）、`secrets`、`onCredentialFailure`、`config`、`defaults`、`drivers`、`fetch`、`maxConcurrency`、`retentionMs`、`logger`。
 
 ### 入口
 
@@ -270,6 +301,7 @@ npx async-exec skill install                 # → .claude/skills/async-exec-cap
 | `@miragari/async-exec/core` | 可移植核心（浏览器、插件沙箱） |
 | `@miragari/async-exec/sqlite` | `SqliteStore`（需要 `better-sqlite3`） |
 | `@miragari/async-exec/pg` | `PgStore`（需要 `pg` 或兼容的连接池） |
+| `@miragari/async-exec/indexeddb` | `IndexedDBStore`（浏览器页面与 Worker） |
 | `@miragari/async-exec/testing` | Store 一致性测试（Node，基于 `node:test`） |
 | `@miragari/async-exec/capability.schema.json` | 能力定义的元 Schema（编辑器补全用） |
 
@@ -305,6 +337,7 @@ SDK 本身不包含任何领域的能力定义。按应用方向分开维护、�
 ```bash
 npm test                 # 单元与集成测试（本地 mock 上游）
 npm run test:pg          # 在临时 PostgreSQL 上测 PgStore（需要本机装有 PostgreSQL）
+npm run test:browser     # 在真实 Chrome 里测 IndexedDBStore（需要本机装有 Chrome）
 npm run check:portable   # 可移植核心不得引入 Node 专属模块
 npm run schema:check     # 元 Schema 与 src/meta-schema.ts 是否一致
 npm run cli -- --help    # 在仓库里运行命令行工具

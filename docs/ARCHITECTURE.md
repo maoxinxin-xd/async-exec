@@ -21,7 +21,7 @@ flowchart TB
   end
 
   caps[("能力定义（开发者维护）<br/>capability.json / .ts")]
-  store[("Store 接口<br/>SqliteStore ｜ PgStore ｜ MemoryStore<br/>单实例：打开即独占")]
+  store[("Store 接口<br/>SqliteStore ｜ PgStore<br/>IndexedDBStore ｜ MemoryStore<br/>单实例：打开即独占")]
 
   subgraph drv["Driver 接口（可替换）"]
     direction TB
@@ -47,7 +47,7 @@ SDK 只负责中间这层：任务怎么推进、什么时候重试、错误怎�
 | 注册与静态检查 | `src/schema.ts`、`src/analyze.ts`、`src/meta-schema.ts`、`src/scenario.ts`、`src/template-lang.ts`、`src/catalog.ts` |
 | 参数校验引擎 | `src/validation.ts`（预编译生成：`src/standalone.ts`） |
 | 结果提取、错误分类与注释 | `src/executor.ts`、`src/driver.ts`（`classifySubmitStatus` / `classifyPollStatus`）、`src/catalog.ts`（`annotate`） |
-| Store | `src/types.ts`（接口与契约）、`src/sqlite-store.ts`、`src/pg-store.ts`、`src/memory-store.ts`；一致性测试 `src/testing/store-conformance.ts`（说明见 [STORES.md](STORES.md)） |
+| Store | `src/types.ts`（接口与契约）、`src/sqlite-store.ts`、`src/pg-store.ts`、`src/indexeddb-store.ts`、`src/memory-store.ts`；一致性测试 `src/testing/store-conformance.ts`（说明见 [STORES.md](STORES.md)） |
 | Driver | `src/driver.ts`（接口）、`src/drivers/http.ts`、`src/drivers/index.ts`；给 driver 作者的 `renderTemplate` 在 `src/template.ts` |
 | 能力定义 | 不在本仓库：放在使用方自己的仓库，用 `async-exec build` 生成 `capability.json` / `CAPABILITY.md`（例子见 [aigc-capabilities](https://github.com/maoxinxin-xd/aigc-capabilities)） |
 
@@ -126,6 +126,7 @@ stateDiagram-v2
   running --> succeeded: 轮询到完成
   running --> failed: 远端失败 / 超期
   running --> cancelled: cancel
+  running --> running: 缺凭证暂停 / resumeWaiting
   unknown --> succeeded: resolve 确认成功
   unknown --> failed: resolve 确认没执行
   unknown --> running: resolve 接上远端任务
@@ -136,6 +137,7 @@ stateDiagram-v2
 
 - `unknown` 是唯一需要人或外部系统介入的状态：请求可能已被上游接单并计费，SDK **绝不自动重发**，只能经 `resolve()` 给出结论并留下审计记录（`task.resolution`）。
 - 同步请求在途时状态仍是 `pending`；用 `submitting`（已发出、在等上游）和 `startedAt` 区分“排队中”和“等上游”。
+- 启用 `onCredentialFailure: "wait"` 时，缺凭证的任务仍是 `running`，用 `waitingForCredentials` 区分；它没有定时器，也不占并发槽位（见 [STORES.md](STORES.md#缺凭证时暂停轮询)）。
 - 每个错误都带 `nextAction`（`fix_input` / `retry` / `wait` / `ask_user` / `abort`）；能力的错误目录只补 `hint`，不改错误码和状态。
 
 源码：`src/types.ts`（`TaskStatus`、`Task`、`Resolution`）、`src/executor.ts`（`finish`、`resolve`、崩溃恢复 `start`）。
@@ -158,10 +160,10 @@ flowchart TB
     b2 --> b3["打包（如 esbuild）"]
   end
 
-  subgraph sandbox["受限沙箱（浏览器 / 插件宿主）· 入口 /core"]
+  subgraph sandbox["受限沙箱（浏览器 / 插件宿主）· 入口 /core /indexeddb"]
     direction TB
     s1["禁止 eval · 没有 Node 内置模块"]
-    s2["MemoryStore"]
+    s2["IndexedDBStore ｜ MemoryStore"]
     s3["precompiledEngine"]
     s4["http 或宿主通道的 x- driver"]
   end
@@ -170,14 +172,14 @@ flowchart TB
   b3 --> sandbox
 ```
 
-`@miragari/async-exec/core` 不依赖 Node，`npm run check:portable` 会以浏览器平台打包来保证这一点。
+`@miragari/async-exec/core` 和 `/indexeddb` 不依赖 Node，`npm run check:portable` 会以浏览器平台打包来保证这一点。
 沙箱里用不了 Ajv 运行时编译，所以校验代码在构建期生成；预编译与运行时用同一套 Ajv 选项，结果和报错一致（`test/drivers.test.ts` 保证）。
 
 | 图中模块 | 源码 |
 |---|---|
 | 命令行 | `src/cli.ts`（`async-exec`：new / validate / dry-run / describe / build / skill），入口 `src/bin.ts`；说明见 [skill](../skills/async-exec-capability/SKILL.md) |
 | Node 入口 | `src/index.ts`（= `src/core.ts` + 文件加载、预编译生成）；存储 `src/sqlite.ts`（`/sqlite`）、`src/pg.ts`（`/pg`）；测试工具 `src/testing.ts`（`/testing`）。仓库内部用的实现细节在 `src/internal.ts`（不发布） |
-| 可移植入口 | `src/core.ts`；检查脚本 `scripts/check-portable.ts` |
+| 可移植入口 | `src/core.ts`、`src/indexeddb.ts`；检查脚本 `scripts/check-portable.ts` |
 | 沙箱应用的完整例子 | [async-exec-cindy](https://github.com/maoxinxin-xd/async-exec-cindy) 的 Cindy 插件应用（构建、打包产物测试） |
 
 ## 维护约定

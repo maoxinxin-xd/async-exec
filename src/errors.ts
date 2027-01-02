@@ -28,9 +28,12 @@ export class TemplateError extends Error {
 }
 
 export class SecretNotFoundError extends Error {
+  /** 缺少的密钥名（不含值） */
+  readonly secretName: string;
   constructor(name: string, description?: string) {
     super(`Secret "${name}" is not available${description ? ` (${description})` : ""}; provide it through the SecretProvider`);
     this.name = "SecretNotFoundError";
+    this.secretName = name;
   }
 }
 

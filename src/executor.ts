@@ -22,6 +22,7 @@ import {
 } from "./schema.js";
 import { addressOf, parseAddress, project, runChecks, scenarioNames } from "./scenario.js";
 import type { TemplateContext } from "./template.js";
+import { collectRefs, type RefUse } from "./template-lang.js";
 import {
   isTerminal,
   type AfterTerminalContext,
@@ -34,11 +35,13 @@ import {
   type CapabilityDef,
   type ConfigProvider,
   type ConfigValue,
+  type CredentialWait,
   type ErrorCode,
   type ExecutorHooks,
   type ListFilter,
   type Logger,
   type ResolveContext,
+  type ResumeWaitingFilter,
   type SecretProvider,
   type Store,
   type StoreUpdateOptions,
@@ -53,7 +56,7 @@ import {
   type ResultHook,
   type ValidationHook,
 } from "./types.js";
-import { clone, extract, fillMissing, isPlainObject, redact, redactDeep, sleep, uuidv7 } from "./util.js";
+import { clone, extract, fillMissing, isPlainObject, matchesScope, redact, redactDeep, sleep, uuidv7 } from "./util.js";
 
 /**
  * 执行器运行模式：
@@ -93,6 +96,14 @@ export interface ExecutorOptions {
   mode?: ExecutorMode;
   /** 密钥提供者；密钥只在发请求时取用，不落库；接收 `(name, ctx?)` 支持按任务 scope 动态取密钥 */
   secrets?: SecretProvider;
+  /**
+   * 轮询时缺密钥（SecretProvider 返回 undefined），或上游以 401/403 拒绝时怎么办：
+   * - `fail`（默认）：任务以 failed 结束；
+   * - `wait`（仅 worker 模式）：任务保持 running，停止轮询并让出并发槽位，`task.waitingForCredentials` 说明原因；
+   *   补齐凭证后调用 `resumeWaiting()`，沿用原 taskId 继续。暂停和执行器未运行的时间不计入 deadline。
+   * 只影响轮询。提交阶段缺密钥仍直接失败（请求没有发出）。
+   */
+  onCredentialFailure?: "fail" | "wait";
   /** 动态部署期配置提供者（按任务 scope / capabilityId 实时返回如 BASE_URL），优先级最高：configProvider > capabilityConfig > config > Schema default */
   configProvider?: ConfigProvider;
   fetch?: typeof fetch;
@@ -313,6 +324,7 @@ export class Executor extends Emitter {
   private readonly store: Store;
   private readonly mode: ExecutorMode;
   private readonly secrets: SecretProvider;
+  private readonly waitForCredentials: boolean;
   private readonly configProvider?: ConfigProvider;
   private readonly drivers: DriverRegistry;
   private readonly defaults: Record<string, Record<string, unknown>>;
@@ -343,6 +355,8 @@ export class Executor extends Emitter {
   private activeBy = new Map<string, number>(); // poolKey → 在途数
   private timers = new Map<string, NodeJS.Timeout>();
   private controllers = new Map<string, AbortController>();
+  private waiting = new Map<string, CredentialWait>(); // 因凭证暂停轮询的 running 任务：没有定时器，也不占槽位
+  private wakeSeq = 0; // 每次 resumeWaiting 加一：在途轮询据此发现“拿到旧凭证之后又被唤醒过”
   private housekeeping?: NodeJS.Timeout;
   private started = false;
   private stopped = false;
@@ -353,6 +367,10 @@ export class Executor extends Emitter {
     this.store = opts.store;
     this.mode = opts.mode ?? "worker";
     this.secrets = opts.secrets ?? (() => undefined);
+    this.waitForCredentials = opts.onCredentialFailure === "wait";
+    if (this.waitForCredentials && this.mode === "stateless") {
+      throw new Error('onCredentialFailure: "wait" needs worker mode (waiting tasks are tracked in memory)');
+    }
     this.configProvider = opts.configProvider;
     const reg = new Map<string, Driver>();
     for (const d of builtinDrivers({
@@ -458,6 +476,14 @@ export class Executor extends Emitter {
 
     // 先恢复在途（占用并发槽位），再排队未开始的
     for (const rec of await this.store.listByStatuses(["running"])) {
+      if (this.waitForCredentials) {
+        const wait = await this.missingPollSecret(rec);
+        if (wait) {
+          this.waiting.set(rec.id, wait);
+          continue;
+        }
+        await this.save(rec.id, this.pausedDeadline(rec), ["running"]);
+      }
       this.acquireSlot(rec.id, this.poolKey(rec.capabilityId, rec.scenario, rec.scope));
       this.schedulePoll(rec.id, Math.max(0, (rec.nextPollAt ?? now) - now));
     }
@@ -503,6 +529,7 @@ export class Executor extends Emitter {
     this.queue = [];
     this.slotOf.clear();
     this.activeBy.clear();
+    this.waiting.clear();
   }
 
   // ───────────────────────── 对外 API ─────────────────────────
@@ -619,13 +646,13 @@ export class Executor extends Emitter {
   async submitNow(address: string, params: unknown, opts: SubmitOptions = {}): Promise<Task> {
     if (this.stopped || !this.started) throw new Error("Executor is not running");
     const { rec, existed, inputValid } = await this.createTaskRecord(address, params, opts, true);
-    if (!inputValid) return toPublic(rec);
+    if (!inputValid) return this.view(rec);
     if (existed && (rec.status !== "pending" || rec.submitting)) {
-      return toPublic(rec);
+      return this.view(rec);
     }
     await this.runTask(rec.id, { atomicClaim: true });
     const latest = await this.store.get(rec.id);
-    return toPublic(latest ?? rec);
+    return this.view(latest ?? rec);
   }
 
   /**
@@ -698,7 +725,7 @@ export class Executor extends Emitter {
     } else if (input.outcome === "succeeded" || input.outcome === "failed") {
       await this.notifyTerminal(done, "resolve");
     }
-    return toPublic(done);
+    return this.view(done);
   }
 
   /** 说明卡：`inputSchema` 就是校验用的那份（场景下已合并为扁平 Schema，没有 allOf/if/then）。地址不存在返回 undefined。 */
@@ -746,12 +773,12 @@ export class Executor extends Emitter {
 
   async get(taskId: string): Promise<Task | undefined> {
     const rec = await this.store.get(taskId);
-    return rec ? toPublic(rec) : undefined;
+    return rec ? this.view(rec) : undefined;
   }
 
   async list(filter: ListFilter = {}): Promise<{ items: Task[]; nextCursor?: string }> {
     const r = await this.store.list(filter);
-    return { items: r.items.map(toPublic), nextCursor: r.nextCursor };
+    return { items: r.items.map((rec) => this.view(rec)), nextCursor: r.nextCursor };
   }
 
   /** 等任务到终态或超时。超时不抛错，返回最新状态（调用方自行检查 status）。 */
@@ -774,18 +801,42 @@ export class Executor extends Emitter {
     });
   }
 
+  /**
+   * 凭证补齐后，让因凭证暂停的任务继续轮询（见 `onCredentialFailure: "wait"`）。只查询，不会重新提交。
+   * 仍然缺密钥的任务继续等待。返回实际恢复的 taskId。
+   */
+  async resumeWaiting(filter: ResumeWaitingFilter = {}): Promise<string[]> {
+    if (this.stopped || !this.started) throw new Error("Executor is not running");
+    this.wakeSeq++;
+    const resumed: string[] = [];
+    for (const id of [...this.waiting.keys()]) {
+      if (filter.taskIds && !filter.taskIds.includes(id)) continue;
+      const rec = await this.store.get(id);
+      if (!rec || !matchesScope(rec.scope, filter.scope)) continue;
+      const wait = await this.missingPollSecret(rec);
+      if (this.stopped) break;
+      if (!this.waiting.has(id)) continue; // 等待期间已取消，或被另一次调用恢复
+      if (wait) this.waiting.set(id, wait);
+      else if (await this.endWait(rec)) {
+        this.schedulePoll(id, 0);
+        resumed.push(id);
+      }
+    }
+    return resumed;
+  }
+
   async cancel(taskId: string): Promise<Task | undefined> {
     let rec = await this.store.get(taskId);
     if (!rec) return undefined;
-    if (isTerminal(rec.status)) return toPublic(rec);
+    if (isTerminal(rec.status)) return this.view(rec);
 
     if (rec.status === "pending") {
       this.queue = this.queue.filter((q) => q.id !== taskId);
       this.controllers.get(taskId)?.abort(); // 正在发送提交请求的话，不再等待
       const done = await this.finish(taskId, "cancelled", { remoteCancelled: false }, ["pending"]);
-      if (done) return toPublic(done);
+      if (done) return this.view(done);
       rec = await this.store.get(taskId); // 刚好转成了 running
-      if (!rec || isTerminal(rec.status)) return rec ? toPublic(rec) : undefined;
+      if (!rec || isTerminal(rec.status)) return rec ? this.view(rec) : undefined;
     }
 
     // running
@@ -795,7 +846,7 @@ export class Executor extends Emitter {
     this.timers.delete(taskId);
     const remoteCancelled = await this.sendRemoteCancel(rec);
     const done = await this.finish(taskId, "cancelled", { remoteCancelled }, ["running"]);
-    return done ? toPublic(done) : this.get(taskId);
+    return done ? this.view(done) : this.get(taskId);
   }
 
   /**
@@ -854,7 +905,7 @@ export class Executor extends Emitter {
           },
           { onlyIfStatusIn: ["pending"], onlyIfSubmitting: true },
         );
-        if (unk) markedUnknown.push(toPublic(unk));
+        if (unk) markedUnknown.push(this.view(unk));
       }
     }
 
@@ -1020,9 +1071,23 @@ export class Executor extends Emitter {
       this.acquireSlot(q.id, q.poolKey);
       void this.runTask(q.id).catch((e) => {
         this.log({ level: "error", msg: "runTask crashed", taskId: q.id, error: String(e) });
-        void this.finish(q.id, "failed", { error: mkErr("CONFIG", `Internal error: ${String(e)}`, "unknown") });
+        void this.failCrashedSubmit(q.id, e).catch((err) => {
+          // 存储不可用：记录保持原样，下次启动按崩溃恢复处理
+          this.log({ level: "error", msg: "could not record crashed submit", taskId: q.id, error: String(err) });
+          this.cleanup(q.id);
+        });
       });
     }
+  }
+
+  /** 提交流程异常中断（通常是存储写入失败）。已写下 submitting 说明请求可能发出过，只能是 unknown。 */
+  private async failCrashedSubmit(id: string, e: unknown): Promise<void> {
+    const sent = (await this.store.get(id))?.submitting === true;
+    await this.finish(id, sent ? "unknown" : "failed", {
+      error: sent
+        ? mkErr("OUTCOME_UNKNOWN", `Submit was interrupted by an internal error; the upstream may have accepted it. Not resent. (${String(e)})`, "unknown")
+        : mkErr("CONFIG", `Internal error: ${String(e)}`, "unknown"),
+    });
   }
 
   private backoffMs(pol: ResolvedPolicy, attempt: number): number {
@@ -1331,6 +1396,70 @@ export class Executor extends Emitter {
 
   // ───────────────────────── 轮询阶段 ─────────────────────────
 
+  /** 对外视图：附上不落库的等待状态 */
+  private view(r: TaskRecord): Task {
+    const wait = r.status === "running" ? this.waiting.get(r.id) : undefined;
+    return wait ? { ...toPublic(r), waitingForCredentials: { ...wait } } : toPublic(r);
+  }
+
+  private credentialWait(e: SecretNotFoundError): CredentialWait {
+    return { reason: "missing_secret", secret: e.secretName, message: e.message };
+  }
+
+  /** 不发请求，先看轮询模板必需的密钥是否都能取到。取密钥时的其他异常留给正常轮询去归类。 */
+  private async missingPollSecret(rec: TaskRecord): Promise<CredentialWait | undefined> {
+    const def = rec.capabilitySnapshot;
+    const exec = execOf(def);
+    const uses: RefUse[] = [];
+    for (const t of this.drivers.get(exec.driver)?.templates(exec, "") ?? []) if (t.phase === "poll") collectRefs(t.value, t.where, uses, []);
+    const names = new Set(uses.flatMap(({ ref }) => (ref.kind === "secret" && !ref.optional ? [ref.name] : [])));
+    for (const name of names) {
+      try {
+        if ((await this.secrets(name, this.makeResolveCtx(rec, "poll"))) === undefined) {
+          return this.credentialWait(new SecretNotFoundError(name, def.secrets?.[name]?.description));
+        }
+      } catch (e) {
+        return e instanceof SecretNotFoundError ? this.credentialWait(e) : undefined;
+      }
+    }
+    return undefined;
+  }
+
+  /** 没有在跟踪的时间（暂停或执行器未运行）不计入 deadline；updatedAt 是最后一次推进的时间 */
+  private pausedDeadline(rec: TaskRecord): Pick<Partial<TaskRecord>, "deadlineAt"> {
+    return rec.deadlineAt === undefined ? {} : { deadlineAt: rec.deadlineAt + Math.max(0, this.now() - rec.updatedAt) };
+  }
+
+  /** 暂停轮询并让出槽位，避免挡住凭证正常的任务 */
+  private async beginWait(id: string, wait: CredentialWait, wakeSeq: number): Promise<TaskRecord | undefined> {
+    const rec = await this.store.get(id);
+    if (this.stopped || rec?.status !== "running") return rec;
+    if (this.wakeSeq !== wakeSeq) {
+      this.schedulePoll(id, 0); // 这次用的可能是旧凭证，期间已有人唤醒：用新凭证再问一次，不丢唤醒
+      return rec;
+    }
+    this.cleanup(id);
+    this.waiting.set(id, wait);
+    this.emitUpdate(rec);
+    return rec;
+  }
+
+  /** 结束等待并重新占用槽位（与重启恢复一致，不受并发上限阻塞）；由调用方安排轮询 */
+  private async endWait(rec: TaskRecord): Promise<TaskRecord | undefined> {
+    const wait = this.waiting.get(rec.id);
+    if (!wait) return undefined; // 已被另一次调用恢复
+    this.waiting.delete(rec.id);
+    let saved: TaskRecord | undefined;
+    try {
+      saved = await this.save(rec.id, { ...this.pausedDeadline(rec), nextPollAt: this.now() }, ["running"]);
+    } catch (e) {
+      if (!this.stopped) this.waiting.set(rec.id, wait); // 没写成就继续等待，可以再次唤醒
+      throw e;
+    }
+    if (saved && !this.stopped) this.acquireSlot(rec.id, this.poolKey(rec.capabilityId, rec.scenario, rec.scope));
+    return saved;
+  }
+
   private schedulePoll(id: string, delayMs: number): void {
     if (this.stopped || this.mode !== "worker") return;
     const old = this.timers.get(id);
@@ -1341,7 +1470,10 @@ export class Executor extends Emitter {
         this.timers.delete(id);
         void this.pollTask(id, { fromWorker: true }).catch((e) => {
           this.log({ level: "error", msg: "pollOnce crashed", taskId: id, error: String(e) });
-          void this.finish(id, "failed", { error: mkErr("CONFIG", `Internal error: ${String(e)}`, true) }, ["running"]);
+          void this.finish(id, "failed", { error: mkErr("CONFIG", `Internal error: ${String(e)}`, true) }, ["running"]).catch((err) => {
+            this.log({ level: "error", msg: "could not record crashed poll", taskId: id, error: String(err) });
+            this.cleanup(id);
+          });
         });
       }, Math.max(0, delayMs)),
     );
@@ -1365,8 +1497,10 @@ export class Executor extends Emitter {
     }
     if (rec.status !== "running") {
       this.cleanup(id);
-      return { task: toPublic(rec), polled: false };
+      return { task: this.view(rec), polled: false };
     }
+    if (this.waiting.has(id)) rec = (await this.endWait(rec)) ?? rec; // 直接调用 pollOnce 等于主动重试
+    const wakeSeq = this.wakeSeq;
     const def = rec.capabilitySnapshot;
     const pol = resolvePolicy(def);
     const now = this.now();
@@ -1374,7 +1508,7 @@ export class Executor extends Emitter {
 
     if (!opts.fromWorker) {
       if (!opts.force && !pastDeadline && rec.nextPollAt !== undefined && now < rec.nextPollAt) {
-        return { task: toPublic(rec), polled: false };
+        return { task: this.view(rec), polled: false };
       }
       const leaseMs = Math.max(100, opts.leaseMs ?? Math.max(pol.pollTimeoutMs + 5_000, 30_000));
       const claimLte = opts.force ? undefined : pastDeadline ? (rec.nextPollAt ?? now) : now;
@@ -1389,7 +1523,7 @@ export class Executor extends Emitter {
       );
       if (!claimed) {
         const latest = await this.store.get(id);
-        return { task: latest ? toPublic(latest) : undefined, polled: false };
+        return { task: latest ? this.view(latest) : undefined, polled: false };
       }
       rec = claimed;
     }
@@ -1400,7 +1534,7 @@ export class Executor extends Emitter {
 
     const resultOf = async (known?: TaskRecord): Promise<{ task: Task | undefined; polled: boolean }> => {
       if (opts.fromWorker || this.stopped) return { task: undefined, polled: true };
-      return { task: known ? toPublic(known) : await this.get(id), polled: true };
+      return { task: known ? this.view(known) : await this.get(id), polled: true };
     };
 
     try {
@@ -1426,6 +1560,9 @@ export class Executor extends Emitter {
         pr = await driver.poll(execOf(def) as Record<string, unknown>, this.driverCtx(rec, pol, ctx, used, signal, pol.pollTimeoutMs));
       } catch (e) {
         if (this.stopped || signal.aborted) return { task: undefined, polled: false };
+        if (this.waitForCredentials && e instanceof SecretNotFoundError) {
+          return resultOf(await this.beginWait(id, this.credentialWait(e), wakeSeq));
+        }
         const err = mkErr("CONFIG", (e as Error).message, true);
         await this.notifyAttempt({
           phase: "poll",
@@ -1469,6 +1606,9 @@ export class Executor extends Emitter {
         return resultOf();
       }
       if (pr.kind === "fatal") {
+        if (this.waitForCredentials && pr.error.code === "AUTH") {
+          return resultOf(await this.beginWait(id, { reason: "auth_rejected", message: pr.error.message }, wakeSeq));
+        }
         const done = await this.finish(id, "failed", { ...(pr.reply ? { debug: debugSnapshot(pr.reply, (x) => redact(x, used)) } : {}), error: ann(pr.error, pr.reply) }, ["running"]);
         return resultOf(done);
       }
@@ -1664,13 +1804,14 @@ export class Executor extends Emitter {
   private async notifyTerminal(rec: TaskRecord, reason: AfterTerminalContext["reason"]): Promise<void> {
     if (!this.lifecycleHooks.afterTerminal) return;
     try {
-      await this.lifecycleHooks.afterTerminal({ task: toPublic(rec), reason });
+      await this.lifecycleHooks.afterTerminal({ task: this.view(rec), reason });
     } catch (e) {
       this.log({ level: "warn", msg: "afterTerminal hook threw", taskId: rec.id, error: String(e) });
     }
   }
 
   private cleanup(id: string): void {
+    this.waiting.delete(id);
     const t = this.timers.get(id);
     if (t) clearTimeout(t);
     this.timers.delete(id);
@@ -1681,7 +1822,7 @@ export class Executor extends Emitter {
 
   private emitUpdate(rec: TaskRecord): void {
     try {
-      this.emit("update", toPublic(rec));
+      this.emit("update", this.view(rec));
     } catch (e) {
       this.log({ level: "error", msg: "update listener threw", taskId: rec.id, error: String(e) });
     }

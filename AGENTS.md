@@ -17,7 +17,7 @@ AIGC 能力目录在 [aigc-capabilities](https://github.com/maoxinxin-xd/aigc-ca
 
 | 路径 | 内容 |
 |---|---|
-| `src/` | SDK 本体。`core.ts` 可移植入口（不能引入 Node 模块）；`index.ts` Node 主入口；`sqlite.ts` / `pg.ts` / `testing.ts` 子路径入口；`internal.ts` 仅供仓库内测试和脚本使用（不发布、不导出） |
+| `src/` | SDK 本体。`core.ts` 可移植入口（不能引入 Node 模块）；`index.ts` Node 主入口；`sqlite.ts` / `pg.ts` / `indexeddb.ts` / `testing.ts` 子路径入口（`indexeddb.ts` 同样不能引入 Node 模块）；`internal.ts` 仅供仓库内测试和脚本使用（不发布、不导出） |
 | `src/cli.ts`、`src/bin.ts` | 命令行工具 `async-exec`（new / validate / dry-run / describe / build / skill；`--driver` 加载第三方 driver） |
 | `skills/async-exec-capability/` | 维护能力定义的 skill，随 npm 包发布（`npx async-exec skill install` 安装到使用者的项目） |
 | `docs/` | 规范：`SCHEMA.md`、`SCENARIOS.md`、`TEMPLATE.md`、`STORES.md`、`ARCHITECTURE.md` |
@@ -29,7 +29,8 @@ AIGC 能力目录在 [aigc-capabilities](https://github.com/maoxinxin-xd/aigc-ca
 ```bash
 npm test                    # 全部单元 / 集成测试（不联网）
 npm run typecheck
-npm run check:portable      # core 入口不得引入 Node 专属模块
+npm run test:browser        # 在真实 Chrome 里测 IndexedDBStore（需要本机装有 Chrome；用一次性用户目录）
+npm run check:portable      # core 和 indexeddb 入口不得引入 Node 专属模块
 npm run schema:build        # 改了 src/meta-schema.ts 后重新生成 schema/capability.schema.json
 npm run schema:check        # 元 Schema 是否过期（CI / 发布前）
 npm run test:pg             # 在临时 PostgreSQL 上测 PgStore（需要本机装有 PostgreSQL；测完自动删除）
@@ -37,7 +38,7 @@ npm run cli -- <命令>       # 在仓库里运行 async-exec 命令行，如 np
 npm run build
 ```
 
-改动后至少跑：`npm run typecheck && npm test && npm run check:portable && npm run schema:check`。动了存储就加跑 `npm run test:pg`。
+改动后至少跑：`npm run typecheck && npm test && npm run check:portable && npm run schema:check`。动了存储就加跑 `npm run test:pg` 和 `npm run test:browser`。
 动了公开 API、`Driver` 接口或命令行，要在依赖本包的仓库（aigc-capabilities、async-exec-cindy）里用本地构建验证一遍（`npm pack` 后安装 tgz）。
 
 ## 不能破坏的约定
@@ -47,7 +48,7 @@ npm run build
 3. **未知字段一律拒绝。** Schema 严格模式；不要引入 `if / then / allOf`，用场景表达。
 4. **错误目录只注释、不改行为**：不改变错误码、状态、重试与幂等。
 5. **可移植核心**：`src/core.ts` 能到达的代码不能引入 `node:*`、原生模块、文件加载；`npm run check:portable` 会检查。
-6. **存储契约**：`src/types.ts` 的 `Store` 注释是契约，`src/testing/store-conformance.ts` 逐条测试。新增或修改存储必须让三种内置存储都通过一致性测试。
+6. **存储契约**：`src/types.ts` 的 `Store` 注释是契约，`src/testing/store-conformance.ts` 逐条测试。新增或修改存储必须让四种内置存储都通过一致性测试。
 7. **只支持单实例**：一个存储同时只能被一个执行器使用（打开即独占）。不要做“多个执行器共享一个库”的半成品支持。
 8. **公开 API 是收敛过的**：`src/core.ts` / `src/index.ts` 的导出就是公开 API。新增导出要想清楚是否值得长期维护；内部函数放 `src/internal.ts`。改了公开 API 要写进 `CHANGELOG.md`。
 9. **证据必须真实**：能力里的 `rules[].evidence`、`verified.evidence` 指向的文件必须存在（`validate` 会检查）；固件必须脱敏。
